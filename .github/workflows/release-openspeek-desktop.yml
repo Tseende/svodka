@@ -1,0 +1,124 @@
+name: Prepare svodka release
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: openspeek-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  OPENSPEEK_RELEASE_REPO: ${{ vars.OPENSPEEK_RELEASE_REPO || github.repository }}
+  OPENSPEEK_UPDATE_KEY: ${{ vars.OPENSPEEK_UPDATE_PUBLIC_KEY }}
+
+jobs:
+  prepare:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify the release tag is on main
+        run: git merge-base --is-ancestor HEAD origin/main
+      - run: node desktop/scripts/release.cjs configure
+      - name: Check release settings
+        env:
+          GH_TOKEN: ${{ secrets.OPENSPEEK_RELEASE_TOKEN || github.token }}
+          HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          if [[ -n "$OPENSPEEK_UPDATE_KEY" && "$HAS_SIGNING_KEY" != "true" ]] ||
+             [[ -z "$OPENSPEEK_UPDATE_KEY" && "$HAS_SIGNING_KEY" == "true" ]]; then
+            echo "Configure the Tauri public and private keys together."
+            exit 1
+          fi
+          if [[ -n "$OPENSPEEK_UPDATE_KEY" ]]; then
+            visibility="$(gh repo view "$OPENSPEEK_RELEASE_REPO" --json visibility --jq .visibility)"
+            if [[ "$visibility" != "PUBLIC" ]]; then
+              echo "The update repository must be public so installed apps can download releases."
+              exit 1
+            fi
+          fi
+
+  build:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            platform: darwin-aarch64
+            bundle: dmg
+            update_bundle: 'app,dmg'
+          - os: macos-15-intel
+            platform: darwin-x86_64
+            bundle: dmg
+            update_bundle: 'app,dmg'
+          - os: windows-latest
+            platform: windows-x86_64
+            bundle: nsis
+            update_bundle: nsis
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            desktop/package-lock.json
+            desktop/ui/package-lock.json
+      - run: rustup toolchain install stable --profile minimal
+      - run: npm ci --prefix desktop
+      - run: npm ci --prefix desktop/ui
+      - run: npm --prefix desktop/ui test
+      - run: npm --prefix desktop run prepare-runtime
+      - run: cargo +stable test --locked --manifest-path desktop/src-tauri/Cargo.toml
+      - run: node desktop/scripts/release.cjs configure
+      - name: Build installer and update package
+        working-directory: desktop
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          RUSTUP_TOOLCHAIN: stable
+        run: npx --no-install tauri build --config src-tauri/tauri.release.generated.json --bundles ${{ env.OPENSPEEK_UPDATE_KEY != '' && matrix.update_bundle || matrix.bundle }}
+      - run: node desktop/scripts/release.cjs collect ${{ matrix.platform }} release-assets
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.platform }}
+          path: release-assets
+          if-no-files-found: error
+          compression-level: 0
+
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+      - run: node desktop/scripts/release.cjs finalize release-assets
+      - name: Upload complete draft to GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.OPENSPEEK_RELEASE_TOKEN || github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$OPENSPEEK_RELEASE_REPO" >/dev/null 2>&1; then
+            if [[ "$(gh release view "$GITHUB_REF_NAME" --repo "$OPENSPEEK_RELEASE_REPO" --json isDraft --jq .isDraft)" != "true" ]]; then
+              echo "This version has already been published."
+              exit 1
+            fi
+            gh release upload "$GITHUB_REF_NAME" release-assets/* --clobber --repo "$OPENSPEEK_RELEASE_REPO"
+          else
+            gh release create "$GITHUB_REF_NAME" release-assets/* --repo "$OPENSPEEK_RELEASE_REPO" \
+              --draft --title "svodka $GITHUB_REF_NAME" --notes "Установщики svodka для macOS и Windows."
+          fi

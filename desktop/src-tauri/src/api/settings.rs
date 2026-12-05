@@ -1,0 +1,439 @@
+mod secrets;
+
+use super::{ApiError, ApiResult};
+use crate::providers::{
+    effective_model, ProviderSettings, DEEPSEEK_MODELS, DEFAULT_MODEL, SUPPORTED_MODELS,
+};
+use axum::http::StatusCode;
+use secrets::{NativeStore, SecretStore, NAMES};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+pub(super) const WHISPER_MODELS: [&str; 2] =
+    ["openai/whisper-large-v3-turbo", "openai/whisper-large-v3"];
+const REASONING: &[&str] = &["auto", "off", "low", "high"];
+const DEVICES: &[&str] = &["cpu", "gpu"];
+
+pub(super) struct Settings {
+    path: PathBuf,
+    values: Mutex<BTreeMap<String, String>>,
+    secrets: Box<dyn SecretStore>,
+    secure: bool,
+}
+
+#[derive(Clone)]
+pub(super) struct Config {
+    pub provider: ProviderSettings,
+    pub analysis_model: String,
+    pub chat_model: String,
+    pub transcription_model: String,
+    pub gigaam_device: String,
+    pub diarization_device: String,
+    github_token: String,
+}
+
+impl Config {
+    fn available_models(&self) -> &'static [&'static str] {
+        if self.provider.deepseek_api_key.is_empty() {
+            SUPPORTED_MODELS
+        } else {
+            DEEPSEEK_MODELS
+        }
+    }
+
+    pub fn model(&self, requested: Option<&str>) -> ApiResult<String> {
+        let model = requested
+            .filter(|value| !value.is_empty())
+            .unwrap_or(&self.analysis_model);
+        if !SUPPORTED_MODELS.contains(&model) {
+            return Err(ApiError::bad_request("Unsupported analysis model"));
+        }
+        Ok(effective_model(&self.provider, model).into())
+    }
+}
+
+impl Settings {
+    pub(super) fn open(data: &Path) -> ApiResult<Self> {
+        let store = Box::new(NativeStore::new(data));
+        Self::open_with_store(
+            data,
+            store,
+            cfg!(any(test, target_os = "macos", target_os = "windows")),
+        )
+    }
+
+    fn open_with_store(
+        data: &Path,
+        secrets: Box<dyn SecretStore>,
+        secure: bool,
+    ) -> ApiResult<Self> {
+        let path = data.join(".env");
+        let mut values = BTreeMap::new();
+        if path.exists() {
+            for entry in dotenvy::from_path_iter(&path).map_err(ApiError::internal)? {
+                match entry {
+                    Ok((name, value)) => {
+                        values.insert(name, value);
+                    }
+                    Err(_) => log::warn!(
+                        "OpenSpeek backend: skipped an invalid entry in the settings file"
+                    ),
+                }
+            }
+        }
+        if secure {
+            // Retain the complete file if any credential cannot be read or migrated.
+            let mut migrated = true;
+            for name in NAMES {
+                match secrets.get(name) {
+                    Ok(Some(value)) => {
+                        values.insert(name.into(), value);
+                    }
+                    Ok(None) => {
+                        if let Some(value) = values.get(name).filter(|v| !v.is_empty()) {
+                            if secrets.set(name, value).is_err() {
+                                migrated = false;
+                            }
+                        }
+                    }
+                    Err(_) => migrated = false,
+                }
+            }
+            if migrated && path.exists() {
+                let source = std::fs::read_to_string(&path).map_err(ApiError::internal)?;
+                let cleaned = strip_secrets(&source);
+                if cleaned != source {
+                    write_settings(&path, &cleaned)?;
+                }
+            } else if !migrated {
+                log::warn!("Credential store unavailable; retaining existing settings for a later migration");
+            }
+        }
+        for key in [
+            "OPENROUTER_API_KEY",
+            "DEEPSEEK_API_KEY",
+            "ANALYSIS_MODEL",
+            "CHAT_MODEL",
+            "TRANSCRIPTION_MODEL",
+            "ANALYSIS_REASONING",
+            "GITHUB_TOKEN",
+        ] {
+            if let Ok(value) = std::env::var(key) {
+                values.insert(key.into(), value);
+            }
+        }
+        Ok(Self {
+            path,
+            values: Mutex::new(values),
+            secrets,
+            secure,
+        })
+    }
+
+    fn config_from(values: &BTreeMap<String, String>) -> Config {
+        let value = |key| values.get(key).cloned().unwrap_or_default();
+        let choice = |name, allowed: &[&str], default: &str| {
+            let item = value(name);
+            let item = item.trim();
+            if allowed.contains(&item) {
+                item.to_owned()
+            } else {
+                default.to_owned()
+            }
+        };
+        Config {
+            provider: ProviderSettings {
+                openrouter_api_key: value("OPENROUTER_API_KEY"),
+                deepseek_api_key: value("DEEPSEEK_API_KEY"),
+                analysis_reasoning: choice("ANALYSIS_REASONING", REASONING, "high"),
+            },
+            analysis_model: choice("ANALYSIS_MODEL", SUPPORTED_MODELS, DEFAULT_MODEL),
+            chat_model: choice("CHAT_MODEL", SUPPORTED_MODELS, DEFAULT_MODEL),
+            transcription_model: choice("TRANSCRIPTION_MODEL", &WHISPER_MODELS, WHISPER_MODELS[0]),
+            gigaam_device: choice("GIGAAM_DEVICE", DEVICES, "cpu"),
+            diarization_device: choice("DIARIZATION_DEVICE", DEVICES, "cpu"),
+            github_token: value("GITHUB_TOKEN"),
+        }
+    }
+
+    pub(super) fn config(&self) -> ApiResult<Config> {
+        let values = self.values.lock().map_err(ApiError::internal)?;
+        Ok(Self::config_from(&values))
+    }
+
+    pub(super) fn snapshot(&self) -> ApiResult<Value> {
+        let config = self.config()?;
+        let deepseek = &config.provider.deepseek_api_key;
+        let openrouter = &config.provider.openrouter_api_key;
+        Ok(json!({
+            "status":"success", "settings": {
+                "openrouter_configured": !openrouter.is_empty(), "openrouter_key_masked": mask(openrouter),
+                "deepseek_configured": !deepseek.is_empty(), "deepseek_key_masked": mask(deepseek),
+                "settings_file": self.path, "data_dir": self.path.parent(),
+                "analysis_model": config.model(None)?, "chat_model": config.model(Some(&config.chat_model))?,
+                "analysis_models": config.available_models(),
+                "transcription_model": config.transcription_model, "transcription_models": WHISPER_MODELS,
+                "gigaam_device": config.gigaam_device, "gigaam_gpu_backend": crate::asr::gpu_device(),
+                "diarization_device": config.diarization_device, "diarization_gpu_backend": crate::diarization::gpu_device(),
+                "analysis_reasoning": config.provider.analysis_reasoning, "reasoning_levels": REASONING,
+                "app_version": env!("CARGO_PKG_VERSION"), "github_token_configured": !config.github_token.is_empty(),
+                "github_token_masked": mask(&config.github_token),
+            }
+        }))
+    }
+
+    fn restore_secrets(&self, previous: &[(&str, Option<String>)]) {
+        for (name, value) in previous.iter().rev() {
+            if self
+                .secrets
+                .set(name, value.as_deref().unwrap_or(""))
+                .is_err()
+            {
+                log::warn!("Could not roll back a credential update");
+            }
+        }
+    }
+
+    pub(super) fn update(&self, payload: &Value) -> ApiResult<Value> {
+        let mut values = self.values.lock().map_err(ApiError::internal)?;
+        let mut updates = BTreeMap::new();
+        for (field, name) in [
+            ("openrouter_api_key", "OPENROUTER_API_KEY"),
+            ("deepseek_api_key", "DEEPSEEK_API_KEY"),
+            ("github_token", "GITHUB_TOKEN"),
+        ] {
+            let Some(input) = payload.get(field).filter(|v| !v.is_null()) else {
+                continue;
+            };
+            let raw = input
+                .as_str()
+                .ok_or_else(|| invalid(format!("Некорректное поле: {field}")))?;
+            let key = raw.trim();
+            if field == "deepseek_api_key" {
+                if !raw
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+                {
+                    return Err(invalid("Проверьте формат ключа DeepSeek."));
+                }
+            } else if key.is_empty() {
+                continue;
+            } else if key.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                return Err(invalid("API key must not contain spaces"));
+            }
+            updates.insert(name, key.to_owned());
+        }
+        let current = Self::config_from(&values);
+        let text_models = match updates.get("DEEPSEEK_API_KEY") {
+            Some(key) if !key.is_empty() => DEEPSEEK_MODELS,
+            Some(_) => SUPPORTED_MODELS,
+            None => current.available_models(),
+        };
+        for (field, name, allowed) in [
+            ("analysis_model", "ANALYSIS_MODEL", text_models),
+            ("chat_model", "CHAT_MODEL", text_models),
+            (
+                "transcription_model",
+                "TRANSCRIPTION_MODEL",
+                &WHISPER_MODELS,
+            ),
+            ("analysis_reasoning", "ANALYSIS_REASONING", REASONING),
+            ("gigaam_device", "GIGAAM_DEVICE", DEVICES),
+            ("diarization_device", "DIARIZATION_DEVICE", DEVICES),
+        ] {
+            let Some(choice) = payload
+                .get(field)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            if !allowed.contains(&choice) {
+                return Err(invalid(format!("{field}: unsupported value {choice:?}")));
+            }
+            updates.insert(name, choice.into());
+        }
+        if updates.is_empty() {
+            return Err(invalid("Nothing to save"));
+        }
+        let mut next = values.clone();
+        let mut source = if self.path.exists() {
+            std::fs::read_to_string(&self.path).map_err(ApiError::internal)?
+        } else {
+            String::new()
+        };
+        // Store credentials before replacing the settings file. On error, the old file
+        // and in-memory configuration remain intact.
+        let mut previous = Vec::new();
+        if self.secure {
+            for (name, value) in &updates {
+                if NAMES.contains(name) {
+                    let old = match self.secrets.get(name) {
+                        Ok(old) => old,
+                        Err(error) => {
+                            self.restore_secrets(&previous);
+                            return Err(ApiError::internal(error));
+                        }
+                    };
+                    if let Err(error) = self.secrets.set(name, value) {
+                        self.restore_secrets(&previous);
+                        return Err(ApiError::internal(error));
+                    }
+                    previous.push((*name, old));
+                }
+            }
+            let migrated_names: Vec<&str> = updates
+                .keys()
+                .copied()
+                .filter(|name| NAMES.contains(name))
+                .collect();
+            source = strip_names(&source, &migrated_names);
+        }
+        for (name, value) in updates {
+            if self.secure && NAMES.contains(&name) {
+                next.insert(name.into(), value);
+                continue;
+            }
+            let prefix = format!("{name}=");
+            let export = format!("export {prefix}");
+            let serialized = format!("{name}='{}'", value.replace('\'', "\\'"));
+            let mut lines: Vec<_> = source
+                .lines()
+                .filter(|line| {
+                    let line = line.trim_start();
+                    !line.starts_with(&prefix) && !line.starts_with(&export)
+                })
+                .collect();
+            lines.push(&serialized);
+            source = lines.join("\n") + "\n";
+            next.insert(name.into(), value);
+        }
+        if let Err(error) = write_settings(&self.path, &source) {
+            self.restore_secrets(&previous);
+            return Err(error);
+        }
+        *values = next;
+        drop(values);
+        self.snapshot()
+    }
+}
+
+fn invalid(message: impl Into<String>) -> ApiError {
+    ApiError(StatusCode::UNPROCESSABLE_ENTITY, message.into())
+}
+
+fn mask(key: &str) -> String {
+    let chars: Vec<_> = key.chars().collect();
+    if chars.len() <= 12 {
+        return "•".repeat(chars.len());
+    }
+    let start: String = chars[..6].iter().collect();
+    let end: String = chars[chars.len() - 4..].iter().collect();
+    format!("{start}…{end}")
+}
+
+fn strip_secrets(source: &str) -> String {
+    strip_names(source, &NAMES)
+}
+
+fn strip_names(source: &str, names: &[&str]) -> String {
+    source
+        .split_inclusive('\n')
+        .filter(|line| {
+            let line = line.trim_start();
+            let line = line.strip_prefix("export ").unwrap_or(line).trim_start();
+            let name = line.split_once('=').map(|(name, _)| name.trim());
+            !name.is_some_and(|name| names.contains(&name))
+        })
+        .collect()
+}
+
+fn write_settings(path: &Path, source: &str) -> ApiResult<()> {
+    let dir = path.parent().expect("settings path has a parent");
+    let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(ApiError::internal)?;
+    temp.write_all(source.as_bytes())
+        .map_err(ApiError::internal)?;
+    temp.as_file().sync_all().map_err(ApiError::internal)?;
+    temp.persist(path).map_err(ApiError::internal)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod secret_tests {
+    use super::*;
+    use std::sync::Arc;
+    #[derive(Default)]
+    struct Mock {
+        values: Mutex<BTreeMap<String, String>>,
+        fail: bool,
+    }
+    impl SecretStore for Arc<Mock> {
+        fn get(&self, name: &str) -> Result<Option<String>, String> {
+            Ok(self.values.lock().unwrap().get(name).cloned())
+        }
+        fn set(&self, name: &str, value: &str) -> Result<(), String> {
+            if self.fail {
+                return Err("mock failure".into());
+            }
+            self.values
+                .lock()
+                .unwrap()
+                .insert(name.into(), value.into());
+            Ok(())
+        }
+    }
+    #[test]
+    fn migrates_credentials_and_preserves_other_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(".env"),
+            "# keep\nOPENROUTER_API_KEY='old'\nANALYSIS_REASONING='low'\n",
+        )
+        .unwrap();
+        let store = Arc::new(Mock::default());
+        let settings =
+            Settings::open_with_store(dir.path(), Box::new(store.clone()), true).unwrap();
+        assert_eq!(
+            store.get("OPENROUTER_API_KEY").unwrap().as_deref(),
+            Some("old")
+        );
+        let file = std::fs::read_to_string(dir.path().join(".env")).unwrap();
+        assert_eq!(file, "# keep\nANALYSIS_REASONING='low'\n");
+        settings
+            .update(&json!({"openrouter_api_key":"new"}))
+            .unwrap();
+        assert_eq!(
+            store.get("OPENROUTER_API_KEY").unwrap().as_deref(),
+            Some("new")
+        );
+        assert!(!std::fs::read_to_string(dir.path().join(".env"))
+            .unwrap()
+            .contains("new"));
+    }
+    #[test]
+    fn failed_migration_does_not_remove_plaintext() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = "OPENROUTER_API_KEY='old'\nANALYSIS_REASONING='low'\n";
+        std::fs::write(dir.path().join(".env"), original).unwrap();
+        let store = Arc::new(Mock {
+            fail: true,
+            ..Default::default()
+        });
+        let settings = Settings::open_with_store(dir.path(), Box::new(store), true).unwrap();
+        assert_eq!(
+            settings.config().unwrap().provider.openrouter_api_key,
+            "old"
+        );
+        assert!(settings
+            .update(&json!({"openrouter_api_key":"new"}))
+            .is_err());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(".env")).unwrap(),
+            original
+        );
+    }
+}

@@ -1,0 +1,52 @@
+name: Check svodka desktop
+
+on:
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/check-openspeek-desktop.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            bundle: dmg
+            artifact: '*.dmg'
+          - os: windows-latest
+            bundle: nsis
+            artifact: '*.exe'
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            desktop/package-lock.json
+            desktop/ui/package-lock.json
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component clippy
+      - run: npm ci --prefix desktop
+      - run: npm ci --prefix desktop/ui
+      - run: npm --prefix desktop/ui test
+      - run: npm --prefix desktop/ui run build
+      - run: npm --prefix desktop run prepare-runtime
+      - run: cargo +stable clippy --locked --manifest-path desktop/src-tauri/Cargo.toml --all-targets --all-features -- -D warnings
+      - run: cargo +stable test --locked --manifest-path desktop/src-tauri/Cargo.toml --features asr-e2e
+      - name: Package svodka
+        run: npm --prefix desktop run build -- --bundles ${{ matrix.bundle }}
+        env:
+          RUSTUP_TOOLCHAIN: stable
+      - uses: actions/upload-artifact@v4
+        with:
+          name: svodka-${{ matrix.bundle }}
+          path: desktop/src-tauri/target/release/bundle/${{ matrix.bundle }}/${{ matrix.artifact }}
+          if-no-files-found: error

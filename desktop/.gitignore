@@ -1,0 +1,9 @@
+src-tauri/target/
+src-tauri/gen/
+ui/.next/
+ui/out/
+ui/node_modules/
+node_modules/
+src-tauri/runtime/
+
+src-tauri/tauri.release.generated.json
