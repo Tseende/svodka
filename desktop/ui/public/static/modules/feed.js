@@ -1,0 +1,703 @@
+// ===== feed — правая панель как чат: прогресс, отчёт, доп. материалы по кнопкам, вопросы =====
+
+const feedEl = document.getElementById('resultFeed');
+
+(function initFeedEdgeFade() {
+    if (!feedEl) return;
+    const fadeDepth = 24;
+    let frame = 0;
+    let previousTop = 0;
+    let previousBottom = 0;
+
+    function schedule() {
+        if (frame) return;
+        frame = requestAnimationFrame(() => {
+            frame = 0;
+            const maxScroll = Math.max(0, feedEl.scrollHeight - feedEl.clientHeight);
+            const scrollTop = Math.max(0, Math.min(maxScroll, feedEl.scrollTop));
+            const top = Math.min(fadeDepth, scrollTop);
+            const bottom = Math.min(fadeDepth, maxScroll - scrollTop);
+            if (top !== previousTop) feedEl.style.setProperty('--feed-fade-top', `${top}px`);
+            if (bottom !== previousBottom) feedEl.style.setProperty('--feed-fade-bottom', `${bottom}px`);
+            previousTop = top;
+            previousBottom = bottom;
+        });
+    }
+
+    // Messages can grow after insertion while a reply is being revealed.
+    const resize = new ResizeObserver(schedule);
+    resize.observe(feedEl);
+    for (const message of feedEl.children) resize.observe(message);
+    new MutationObserver(records => {
+        for (const { removedNodes, addedNodes } of records) {
+            for (const node of removedNodes) if (node instanceof Element) resize.unobserve(node);
+            for (const node of addedNodes) if (node instanceof Element) resize.observe(node);
+        }
+        schedule();
+    }).observe(feedEl, { childList: true });
+    feedEl.addEventListener('scroll', schedule, { passive: true });
+})();
+
+const FEED_VARIANTS = {
+    summary: { label: 'Сводка', icon: 'i-text' },
+    deep_dive: { label: 'Глубокий разбор', icon: 'i-sparkles' },
+    transcription: { label: 'Расшифровка', icon: 'i-file-audio' },
+    stats: { label: 'Разговор', icon: 'i-adjustments' },
+};
+
+let feedChipsEl = null;
+let feedProgressRun = null;
+let feedProgressCounter = 0;
+let feedHasTranscription = false;
+let feedStats = null;
+let feedGlossarySuggestions = [];
+let feedTranscriptionMeta = '';
+let feedExportSource = null;
+let feedSubtitleTiming = 'unavailable';
+let feedVariantEls = {};
+const feedVariantPending = new Set();
+
+function feedNode(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text != null) el.textContent = text;
+    return el;
+}
+
+// Прокручиваем к концу ленты, но не так, чтобы начало длинного сообщения ушло вверх.
+function feedReveal(node) {
+    if (!feedEl) return;
+    requestAnimationFrame(() => {
+        const end = feedEl.scrollHeight - feedEl.clientHeight;
+        const top = Math.max(0, node.offsetTop - 12);
+        feedEl.scrollTo({ top: Math.min(end, top), behavior: 'smooth' });
+    });
+}
+
+function feedAppend(node, { reveal = true } = {}) {
+    if (!feedEl) return node;
+    if (feedChipsEl && feedChipsEl.parentNode === feedEl) {
+        feedEl.insertBefore(node, feedChipsEl);
+    } else {
+        feedEl.appendChild(node);
+    }
+    if (reveal) feedReveal(node);
+    return node;
+}
+
+function feedReset() {
+    if (feedEl) feedEl.textContent = '';
+    feedChipsEl = null;
+    clearInterval(feedProgressRun?.timer);
+    feedProgressRun = null;
+    feedHasTranscription = false;
+    feedStats = null;
+    feedGlossarySuggestions = [];
+    feedTranscriptionMeta = '';
+    feedExportSource = null;
+    feedSubtitleTiming = 'unavailable';
+    feedVariantEls = {};
+    feedVariantPending.clear();
+}
+
+function resetVariants() {
+    feedVariantEls = {};
+}
+
+function feedUser(text, sub) {
+    const message = feedNode('div', 'msg msg-user');
+    message.appendChild(feedNode('div', 'msg-text', text));
+    if (sub) message.appendChild(feedNode('div', 'msg-sub', sub));
+    return feedAppend(message);
+}
+
+function feedCopy(text, button) {
+    const done = () => {
+        const use = button.querySelector('use');
+        if (!use) return;
+        use.setAttribute('href', '#i-check');
+        setTimeout(() => use.setAttribute('href', '#i-copy'), 1200);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done).catch(() => {});
+        return;
+    }
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.style.cssText = 'position:fixed;opacity:0';
+    document.body.appendChild(area);
+    area.select();
+    document.execCommand('copy');
+    document.body.removeChild(area);
+    done();
+}
+
+function feedTools(copyText) {
+    const tools = feedNode('div', 'msg-tools');
+    const button = feedNode('button', 'icon-button icon-button-small msg-tool');
+    button.type = 'button';
+    button.title = 'Копировать';
+    button.setAttribute('aria-label', 'Копировать');
+    button.appendChild(appIcon('i-copy'));
+    button.addEventListener('click', () => {
+        feedCopy(typeof copyText === 'function' ? copyText() : copyText, button);
+    });
+    tools.appendChild(button);
+    return tools;
+}
+
+function buildFeedBot({ label, model, markdown, node, copyText }) {
+    const message = feedNode('div', 'msg msg-bot');
+    const head = feedNode('div', 'msg-heading');
+    const title = feedNode('div', 'msg-label');
+    title.appendChild(feedNode('span', 'msg-label-name', label));
+    if (model) title.appendChild(feedNode('span', 'msg-label-model', model));
+    head.appendChild(title);
+    if (copyText) head.appendChild(feedTools(copyText));
+    message.appendChild(head);
+    let body = node;
+    if (!body) {
+        body = feedNode('div', 'analysis-text');
+        renderMarkdownInto(body, markdown);
+    }
+    message.appendChild(body);
+    return message;
+}
+
+function feedBot(options) {
+    return feedAppend(buildFeedBot(options));
+}
+
+function feedNote(text, kind) {
+    const note = feedNode('div', 'feed-note' + (kind === 'error' ? ' is-error' : ''), text);
+    if (kind === 'error') note.setAttribute('role', 'alert');
+    return feedAppend(note);
+}
+
+function feedThinking(text) {
+    const message = feedNode('div', 'msg msg-bot is-thinking');
+    message.appendChild(feedNode('span', 'feed-spinner'));
+    message.appendChild(feedNode('span', null, text));
+    return feedAppend(message);
+}
+
+function feedProgressStart(definitions, firstStep) {
+    const card = feedNode('section', 'agent-steps');
+    const header = feedNode('button', 'agent-steps-header');
+    header.type = 'button';
+    const title = feedNode('output', 'agent-steps-title');
+    const elapsed = feedNode('span', 'agent-steps-time');
+    elapsed.setAttribute('aria-hidden', 'true');
+    const chevron = appIcon('i-chevron-down');
+    header.append(title, elapsed, chevron);
+    const panel = feedNode('div', 'agent-steps-panel');
+    panel.id = `agent-steps-${++feedProgressCounter}`;
+    const list = feedNode('ol', 'agent-steps-list');
+    list.setAttribute('role', 'list');
+    panel.append(list);
+    card.append(header, panel);
+    header.setAttribute('aria-controls', panel.id);
+    function expand(open) {
+        header.setAttribute('aria-expanded', String(open));
+        panel.inert = !open;
+    }
+    header.addEventListener('click', () => expand(panel.inert));
+    expand(true);
+
+    const steps = new Map(definitions.map(([id, label, optional]) => {
+        const row = feedNode('li', 'agent-step');
+        row.hidden = Boolean(optional);
+        const icon = feedNode('span', 'agent-step-icon');
+        icon.setAttribute('aria-hidden', 'true');
+        const content = feedNode('div', 'agent-step-content');
+        const name = feedNode('span', 'agent-step-label');
+        const detail = feedNode('p', 'agent-step-detail');
+        detail.hidden = true;
+        content.append(name, detail);
+        row.append(icon, content);
+        list.append(row);
+        return [id, { row, icon, name, detail, label, status: null }];
+    }));
+    const started = Date.now();
+    const tick = () => {
+        const time = Math.max(0, Math.floor((Date.now() - started) / 1000));
+        const minutes = Math.floor(time / 60);
+        const seconds = time % 60;
+        const text = minutes ? `${minutes} мин ${String(seconds).padStart(2, '0')} с` : `${seconds} с`;
+        if (elapsed.textContent !== text) elapsed.textContent = text;
+    };
+    clearInterval(feedProgressRun?.timer);
+    feedProgressRun = { card, steps, title, tick, expand, timer: setInterval(tick, 500) };
+    feedProgressUpdate(Object.fromEntries(definitions.map(([id, , optional]) =>
+        [id, id === firstStep ? 'running' : optional ? 'hidden' : 'pending'])));
+    tick();
+    feedAppend(card);
+}
+
+function feedProgressUpdate(changes, detail) {
+    const run = feedProgressRun;
+    if (!run) return;
+    for (const [id, status] of Object.entries(changes)) {
+        const step = run.steps.get(id);
+        if (!step || step.status === status) continue;
+        step.status = status;
+        step.row.dataset.status = status;
+        step.row.hidden = status === 'hidden';
+        step.icon.replaceChildren();
+        const statusText = { pending: 'Ожидает', running: 'В работе', done: 'Готово', error: 'Ошибка' }[status];
+        if (statusText) step.name.replaceChildren(feedNode('span', 'visually-hidden', `${statusText}. `));
+        if (status === 'running') {
+            step.icon.appendChild(feedNode('span', 'feed-spinner'));
+            const wave = feedNode('span', 'agent-step-wave');
+            wave.setAttribute('aria-hidden', 'true');
+            Array.from(step.label).forEach((letter, index) => {
+                const span = feedNode('span', null, letter);
+                span.style.animationDelay = `${index * 0.05}s`;
+                wave.appendChild(span);
+            });
+            step.name.append(feedNode('span', 'visually-hidden', step.label), wave);
+        } else {
+            step.name.append(document.createTextNode(step.label));
+            if (status === 'done' || status === 'error') {
+                step.icon.appendChild(appIcon(status === 'done' ? 'i-check' : 'i-x'));
+            }
+        }
+        if (status !== 'running') step.detail.hidden = true;
+    }
+    if (detail) {
+        const step = run.steps.get(detail.id);
+        if (step?.status === 'running' && step.detail.textContent !== detail.text) {
+            step.detail.textContent = detail.text;
+            step.detail.hidden = !detail.text;
+        }
+    }
+    let running;
+    for (const step of run.steps.values()) {
+        if (!running && step.status === 'running') {
+            running = step;
+            step.row.setAttribute('aria-current', 'step');
+        } else {
+            step.row.removeAttribute('aria-current');
+        }
+    }
+    if (running && run.title.textContent !== running.label) run.title.textContent = running.label;
+}
+
+function feedProgressStep(id, text = '') {
+    const transitions = {};
+    for (const [key, step] of feedProgressRun?.steps || []) {
+        if (step.status === 'running' && key !== id) transitions[key] = 'done';
+    }
+    feedProgressUpdate({ ...transitions, [id]: 'running' }, { id, text });
+}
+
+function feedProgressDone(summary, failed = false) {
+    const run = feedProgressRun;
+    if (!run) return;
+    const final = {};
+    for (const [id, step] of run.steps) {
+        if (step.status === 'running') final[id] = failed ? 'error' : 'done';
+        if (step.status === 'pending') final[id] = 'hidden';
+    }
+    feedProgressUpdate(final);
+    clearInterval(run.timer);
+    run.tick();
+    run.title.textContent = summary;
+    if (!failed) run.expand(false);
+    feedProgressRun = null;
+}
+
+function feedFlash(node) {
+    if (!feedEl) return;
+    feedEl.scrollTo({ top: Math.max(0, node.offsetTop - 12), behavior: 'smooth' });
+    node.classList.remove('is-flash');
+    void node.offsetWidth;
+    node.classList.add('is-flash');
+    setTimeout(() => node.classList.remove('is-flash'), 1400);
+}
+
+// ── Кнопки-подсказки под последним сообщением ────────────────────────────────
+function feedShowChips({ reveal = true } = {}) {
+    if (!feedEl) return;
+    if (feedChipsEl) feedChipsEl.remove();
+    const wrap = feedNode('div', 'feed-chips');
+    const kinds = ['summary', 'deep_dive'];
+    if (feedHasTranscription) kinds.push('transcription');
+    if (feedStats?.available || (feedStats === null && feedSubtitleTiming === 'exact')) kinds.push('stats');
+    kinds.forEach((kind) => {
+        const chip = feedNode('button', 'feed-chip');
+        chip.type = 'button';
+        chip.dataset.kind = kind;
+        chip.appendChild(appIcon(FEED_VARIANTS[kind].icon));
+        chip.appendChild(feedNode('span', null, FEED_VARIANTS[kind].label));
+        chip.classList.toggle('is-used', Boolean(feedVariantEls[kind]));
+        chip.addEventListener('click', () => feedOpenVariant(kind));
+        wrap.appendChild(chip);
+    });
+    feedChipsEl = wrap;
+    feedEl.appendChild(wrap);
+    setVariantActionsEnabled(Boolean(currentAnalysisId));
+    if (reveal) feedReveal(wrap);
+}
+
+function setVariantActionsEnabled(enabled) {
+    if (!feedChipsEl) return;
+    feedChipsEl.querySelectorAll('.feed-chip').forEach((chip) => {
+        const kind = chip.dataset.kind;
+        chip.disabled = !enabled && kind !== 'transcription' && !(kind === 'stats' && feedStats?.available) && !feedVariantEls[kind];
+    });
+}
+
+function feedMarkChip(kind, busy) {
+    const chip = feedChipsEl?.querySelector(`.feed-chip[data-kind="${kind}"]`);
+    if (!chip) return;
+    chip.classList.toggle('is-busy', Boolean(busy));
+    chip.classList.toggle('is-used', Boolean(feedVariantEls[kind]));
+}
+
+function renderTranscription(body, text) {
+    const turns = [...text.matchAll(/^\[(\d{2,}:[0-5]\d:[0-5]\d)\][ \t]+(?:(Участник \d+|Собеседник \d+|Микрофон|Системный звук|Говорящий не определ[её]н):[ \t]*)?/gm)];
+    if (!turns.length) {
+        renderMarkdownInto(body, text);
+        return;
+    }
+
+    const introduction = text.slice(0, turns[0].index).trim();
+    if (introduction) body.appendChild(feedNode('p', 'transcription-speech', introduction));
+
+    const list = feedNode('ol', 'transcription-turns');
+    list.setAttribute('role', 'list');
+    turns.forEach(([prefix, timestamp, speaker], index) => {
+        const start = turns[index].index + prefix.length;
+        const speech = text.slice(start, turns[index + 1]?.index).trim();
+        list.appendChild(transcriptionTurn(timestamp, speaker, speech));
+    });
+    body.appendChild(list);
+}
+
+function transcriptionTurn(timestamp, speaker, speech) {
+    const turn = feedNode('li', 'transcription-turn');
+    const heading = feedNode('div', 'transcription-turn-heading');
+    heading.appendChild(feedNode('span', 'transcription-time', timestamp));
+    if (speaker) heading.appendChild(feedNode('strong', 'transcription-speaker', speaker));
+    turn.append(heading, feedNode('p', 'transcription-speech', speech));
+    return turn;
+}
+
+function feedShowTimedTranscript(body, segments) {
+    const wrap = body.closest('.transcription-wrap');
+    let view = wrap.querySelector('.transcription-view-toggle');
+    if (!view) {
+        view = feedNode('button', 'btn btn-quiet btn-small transcription-view-toggle');
+        view.type = 'button';
+        view.setAttribute('aria-controls', body.id);
+        view.addEventListener('click', () => {
+            if (body.dataset.timed === 'true') {
+                body.replaceChildren();
+                renderTranscription(body, currentTranscription);
+                delete body.dataset.timed;
+                view.textContent = 'Реплики с таймкодами';
+            } else {
+                feedShowTimedTranscript(body, segments);
+            }
+        });
+        body.before(view);
+    }
+    if (body.dataset.timed === 'true') return;
+    view.textContent = 'Полная расшифровка';
+    body.dataset.timed = 'true';
+    const list = feedNode('ol', 'transcription-turns');
+    list.setAttribute('role', 'list');
+    for (const [index, segment] of segments) {
+        const speaker = segment.speaker || (segment.channel === 0 ? 'Микрофон' : segment.channel === 1 ? 'Системный звук' : '');
+        const turn = transcriptionTurn(formatHitTime(segment.start_ms), speaker, segment.text);
+        turn.dataset.segmentIndex = index;
+        turn.tabIndex = -1;
+        list.appendChild(turn);
+    }
+    body.replaceChildren(list);
+}
+
+function buildGlossarySuggestions(suggestions) {
+    const box = feedNode('details', 'glossary-suggestions');
+    box.appendChild(feedNode('summary', null, 'Возможные правки по словарю'));
+    box.appendChild(feedNode('p', null, 'Проверьте варианты по контексту. Для будущих расшифровок можно добавить подтверждённую замену в настройках словаря.'));
+    const list = feedNode('ul');
+    for (const suggestion of suggestions) {
+        list.appendChild(feedNode('li', null, `«${suggestion.found}» → «${suggestion.suggested}»`));
+    }
+    box.appendChild(list);
+    return box;
+}
+
+function feedShowTranscription() {
+    if (!currentTranscription) {
+        feedNote('Расшифровки нет: анализ выполнен по тексту.');
+        return;
+    }
+    const wrap = feedNode('div', 'transcription-wrap');
+    const body = feedNode('div', 'analysis-text transcription-text is-collapsed');
+    body.id = 'feedTranscriptText';
+    renderTranscription(body, currentTranscription);
+    const toggle = feedNode('button', 'msg-more', 'Развернуть');
+    toggle.type = 'button';
+    toggle.hidden = true;
+    toggle.setAttribute('aria-controls', body.id);
+    toggle.setAttribute('aria-expanded', 'false');
+    toggle.addEventListener('click', () => {
+        const wasAboveViewport = wrap.getBoundingClientRect().top < feedEl.getBoundingClientRect().top;
+        const collapsed = body.classList.toggle('is-collapsed');
+        toggle.textContent = collapsed ? 'Развернуть' : 'Свернуть';
+        toggle.setAttribute('aria-expanded', String(!collapsed));
+        if (collapsed && wasAboveViewport) feedReveal(message);
+    });
+    wrap.append(body, toggle);
+    if (feedGlossarySuggestions.length) wrap.appendChild(buildGlossarySuggestions(feedGlossarySuggestions));
+    if (feedExportSource && window.__openSpeekInvoke) {
+        const source = feedExportSource;
+        const controls = feedNode('div', 'transcription-export');
+        const status = feedNode('span', 'transcription-export-status');
+        status.setAttribute('role', 'status');
+        if (feedSubtitleTiming === 'approximate') status.textContent = 'Таймкоды приблизительные';
+        const formats = feedSubtitleTiming === 'unavailable' ? ['md', 'txt'] : ['srt', 'vtt', 'md', 'txt'];
+        const buttons = formats.map(format => {
+            const button = feedNode('button', 'btn btn-quiet btn-small', format.toUpperCase());
+            button.type = 'button';
+            button.setAttribute('aria-label', `Сохранить расшифровку в ${format.toUpperCase()}`);
+            button.addEventListener('click', async () => {
+                for (const action of buttons) action.disabled = true;
+                try {
+                    const saved = await window.__openSpeekInvoke('export_transcription', { source, format });
+                    if (saved) status.textContent = `Файл ${format.toUpperCase()} сохранён`;
+                } catch (error) {
+                    status.textContent = `Не удалось сохранить файл. ${error.message || error}`;
+                } finally {
+                    for (const action of buttons) action.disabled = false;
+                }
+            });
+            return button;
+        });
+        controls.append(...buttons, status);
+        wrap.append(controls);
+    }
+    const message = feedBot({
+        label: 'Расшифровка',
+        model: feedTranscriptionMeta,
+        node: wrap,
+        copyText: currentTranscription,
+    });
+    feedVariantEls.transcription = message;
+    feedMarkChip('transcription', false);
+    requestAnimationFrame(() => {
+        // 0 = the panel is not on screen right now (another view is open): keep the toggle.
+        toggle.hidden = body.scrollHeight > 0 && body.scrollHeight <= body.clientHeight + 2;
+        if (toggle.hidden) body.classList.remove('is-collapsed');
+    });
+    return message;
+}
+
+// ── Статистика разговора: структура, а не оценка участников ──────────────────
+function formatDuration(ms) {
+    if (ms > 0 && ms < 1000) return 'меньше 1 с';
+    const total = Math.max(0, Math.round(Number(ms) / 1000));
+    const minutes = Math.floor(total / 60);
+    const seconds = total % 60;
+    return minutes ? `${minutes} мин ${String(seconds).padStart(2, '0')} с` : `${seconds} с`;
+}
+
+function appendConversationStats(stats) {
+    feedVariantEls.stats = feedBot({
+        label: FEED_VARIANTS.stats.label,
+        node: buildStatsNode(stats),
+    });
+}
+
+async function feedShowStats() {
+    if (feedStats) {
+        appendConversationStats(feedStats);
+        feedMarkChip('stats', false);
+        return;
+    }
+    const analysisId = currentAnalysisId;
+    const chips = feedChipsEl;
+    feedVariantPending.add('stats');
+    feedMarkChip('stats', true);
+    const wait = feedThinking('Считаю структуру разговора…');
+    try {
+        const response = await fetch(`${API_BASE_URL}/api/history/${analysisId}/stats`);
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+        if (analysisId !== currentAnalysisId || chips !== feedChipsEl) return;
+        wait.remove();
+        appendConversationStats(data.stats || {});
+    } catch (error) {
+        console.error('Stats failed:', error);
+        if (analysisId === currentAnalysisId && chips === feedChipsEl) {
+            feedNote(`Не удалось посчитать статистику: ${error.message}`, 'error');
+        }
+    } finally {
+        wait.remove();
+        if (chips === feedChipsEl) {
+            feedVariantPending.delete('stats');
+            feedMarkChip('stats', false);
+        }
+    }
+}
+
+function buildStatsNode(stats) {
+    const wrap = feedNode('div', 'stats-wrap');
+    if (!stats.available) {
+        wrap.appendChild(feedNode('p', 'stats-note',
+            'Структура разговора доступна для записей с размеченными репликами.'));
+        return wrap;
+    }
+    const list = feedNode('ul', 'stats-list');
+    list.setAttribute('role', 'list');
+    (stats.participants || []).forEach((participant) => {
+        const row = feedNode('li', 'stats-row');
+        const head = feedNode('div', 'stats-head');
+        head.appendChild(feedNode('span', 'stats-speaker', participant.speaker));
+        head.appendChild(feedNode('span', 'stats-share',
+            `${Math.round((participant.share || 0) * 100)}%`));
+        row.appendChild(head);
+        const bar = feedNode('div', 'stats-bar');
+        const fill = feedNode('div', 'stats-bar-fill');
+        fill.style.width = `${(participant.share || 0) * 100}%`;
+        bar.appendChild(fill);
+        row.appendChild(bar);
+        row.appendChild(feedNode('p', 'stats-meta',
+            `${formatDuration(participant.speech_ms)} · Слов: ${participant.words}`));
+        list.appendChild(row);
+    });
+    wrap.appendChild(list);
+    wrap.appendChild(feedNode('p', 'stats-total',
+        `Размеченная речь: ${formatDuration(stats.labelled_speech_ms)}, ${stats.labelled_words} слов`));
+    if (stats.unlabelled_segments) {
+        wrap.appendChild(feedNode('p', 'stats-note',
+            `Реплик без метки говорящего: ${stats.unlabelled_segments}`));
+    }
+    wrap.appendChild(feedNode('p', 'stats-disclaimer', stats.note || ''));
+    return wrap;
+}
+
+async function feedOpenVariant(kind) {
+    const meta = FEED_VARIANTS[kind];
+    const existing = feedVariantEls[kind];
+    if (existing && existing.isConnected) {
+        feedFlash(existing);
+        return;
+    }
+    if (feedVariantPending.has(kind)) return;
+    feedUser(meta.label);
+    if (kind === 'transcription') {
+        feedShowTranscription();
+        return;
+    }
+    if (kind === 'stats') {
+        await feedShowStats();
+        return;
+    }
+    if (!currentAnalysisId) {
+        feedNote('Сначала дождитесь сохранения отчёта.', 'error');
+        return;
+    }
+
+    const analysisId = currentAnalysisId;
+    const chips = feedChipsEl;
+    feedVariantPending.add(kind);
+    feedMarkChip(kind, true);
+    const wait = feedThinking(kind === 'summary' ? 'Готовлю сводку…' : 'Готовлю глубокий разбор…');
+    try {
+        const url = `${API_BASE_URL}/api/analyses/${analysisId}/variants`;
+        const options = { method: 'POST', body: new FormData() };
+        options.body.append('variant_type', kind);
+        const response = await fetch(url, options);
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+        const content = data.variant?.content;
+        if (!content) throw new Error('модель вернула пустой результат');
+        if (chips !== feedChipsEl || analysisId !== currentAnalysisId) return;
+        wait.remove();
+        feedVariantEls[kind] = feedBot({
+            label: meta.label,
+            model: shortModelName(data.variant?.model_used),
+            markdown: content,
+            copyText: content,
+        });
+    } catch (error) {
+        console.error('Variant generation failed:', error);
+        if (chips === feedChipsEl && analysisId === currentAnalysisId) {
+            const message = `Не удалось сформировать «${meta.label.toLowerCase()}»`;
+            feedNote(`${message}: ${error.message}`, 'error');
+        }
+    } finally {
+        wait.remove();
+        if (chips === feedChipsEl) {
+            feedVariantPending.delete(kind);
+            feedMarkChip(kind, false);
+        }
+    }
+}
+
+// ── Сценарии ─────────────────────────────────────────────────────────────────
+function feedStart(text, sub) {
+    historyDetailToken += 1;
+    currentAnalysis = null;
+    currentTranscription = null;
+    currentAnalysisId = null;
+    syncRecentSelection();
+    currentAnalysisTitle = null;
+    currentAnalysisFilename = null;
+    resetVariants();
+    renderAnalysisMetadata({});
+    renderAnalysisWarnings([]);
+    updateResultTitle();
+    feedReset();
+    showResults();
+    feedUser(text, sub);
+    updateChatVisibility();
+    resultsSection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+function feedShowReport({ analysis, transcription, metadata, fresh, sourceLabel, sourceSub, exportSource, subtitleTiming, stats = null, suggestions = [] }) {
+    if (!fresh) {
+        feedReset();
+        feedUser(sourceLabel, sourceSub);
+    }
+    feedHasTranscription = Boolean(transcription);
+    feedStats = stats;
+    feedGlossarySuggestions = suggestions;
+    const previousTranscript = document.getElementById('feedTranscriptText');
+    if (previousTranscript) feedVariantEls.transcription = previousTranscript.closest('.msg');
+    const previousStats = feedEl.querySelector('.stats-wrap');
+    if (previousStats) feedVariantEls.stats = previousStats.closest('.msg');
+    feedExportSource = exportSource;
+    feedSubtitleTiming = subtitleTiming || 'unavailable';
+    feedTranscriptionMeta = buildTranscriptionMeta(metadata || {}).text;
+    const report = showChatReply({
+        label: 'Отчёт',
+        model: shortModelName((metadata || {}).analysis_model_used),
+        markdown: analysis,
+        copyText: fresh ? () => currentAnalysis : analysis,
+    }, { fullWidth: true, animate: fresh });
+    feedShowChips({ reveal: false });
+    updateChatVisibility();
+    return report;
+}
+
+function feedFail(message) {
+    feedProgressDone('Обработка остановлена', true);
+    feedNote(message, 'error');
+    const heading = document.getElementById('resultTitle');
+    if (heading && !heading.querySelector('input')) heading.textContent = 'Анализ не удался';
+    updateChatVisibility();
+}
+
+(function initFeedInput() {
+    const input = document.getElementById('chatInput');
+    if (!input) return;
+    input.addEventListener('input', () => {
+        input.style.height = 'auto';
+        input.style.height = Math.min(input.scrollHeight, 140) + 'px';
+    });
+})();

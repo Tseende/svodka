@@ -1,0 +1,55 @@
+# svodka desktop
+
+svodka uses Tauri 2, a Rust backend and a statically exported Next.js UI. Install Rust and Node.js. The macOS bundle requires macOS 13.4 or newer. The backend runs inside the desktop process and listens on a loopback port with a session token.
+
+## Run from source
+
+From the repository root:
+
+```sh
+npm ci --prefix desktop
+npm ci --prefix desktop/ui
+npm --prefix desktop run prepare-runtime
+npm --prefix desktop run dev
+```
+
+The runtime preparation step stages FFmpeg, ONNX Runtime and NVIDIA NeMo-Speech.cpp for the current OS and architecture. Set `OPENSPEEK_DATA_DIR` to an isolated data directory for development. `RMBOT_FFMPEG_PATH`, `ORT_DYLIB_PATH` and `OPENSPEEK_NEMO_SPEECH_PATH` can override the native library and executable paths.
+
+GigaAM v4 downloads its model assets on first use and then works offline. Audio and video imports are transcribed from the first audio stream. Reports and chat use the OpenRouter or DeepSeek connection configured in Settings. Cloud transcription uses OpenRouter and falls back to local GigaAM if both Whisper models fail.
+
+Speaker diarization uses `nvidia/Nemotron-3-Diarization` through the native NeMo-Speech.cpp CLI. The 107 MB Q8_0 GGUF is downloaded on first use and cached by pinned revision and SHA-256. Uploaded videos are diarized automatically. Call recordings use channel labels for two participants and Nemotron for three or more: the microphone stays `Микрофон`, while the system channel is split into `Собеседник 1`, `Собеседник 2` and so on. A group call recorded as one mix gets neutral `Участник N` labels. Diarization runs locally; a failure keeps the transcript and adds a warning instead of sending audio to the cloud.
+
+The AI model settings let you choose the device for GigaAM and Nemotron independently. Both default to CPU. Apple Silicon builds offer Core ML for GigaAM and Metal for Nemotron. Windows x64 builds offer DirectML and Vulkan, respectively. Accelerated inference runs in a child process. If it fails, svodka retries that stage on CPU and reports the backend used.
+
+On macOS, grant Microphone to record speech, Screen Recording to capture system audio and Accessibility to paste dictation into other apps.
+
+## Verify and package
+
+```sh
+npm --prefix desktop run prepare-runtime
+npm --prefix desktop/ui run build
+npm --prefix desktop/ui test
+cargo clippy --locked --manifest-path desktop/src-tauri/Cargo.toml --all-targets --all-features -- -D warnings
+cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml --features asr-e2e
+npm --prefix desktop run build
+```
+
+Tauri writes bundles under `src-tauri/target/release/bundle`. Build on the OS and architecture you intend to ship.
+
+The ASR test runs the real HTTP upload and GigaAM pipeline using [seven goldens from public Russian speech](src-tauri/tests/fixtures/gigaam/README.md). Run runtime preparation first. The test downloads verified model weights into its isolated data directory. Set `OPENSPEEK_TEST_MODEL_CACHE` to an existing GigaAM v4 model directory to reuse its assets.
+
+Real diarization checks are ignored by default because they need the bundled NeMo-Speech runtime and a labelled recording. Run them explicitly:
+
+```sh
+OPENSPEEK_TEST_MODEL_CACHE="$HOME/Library/Application Support/com.openspeek.desktop/models/gigaam-v4" \
+OPENSPEEK_TEST_DIARIZATION_MODEL="/path/to/Nemotron-3-Diarization.q8_0.gguf" \
+OPENSPEEK_TEST_VIDEO="/path/to/three-speakers.mp4" \
+OPENSPEEK_TEST_CALL_WAV="/path/to/stereo-call.wav" \
+OPENSPEEK_TEST_MIC_ONLY_WAV="/path/to/mic-only.wav" \
+cargo test --locked --features asr-e2e \
+  --manifest-path desktop/src-tauri/Cargo.toml -- --ignored
+```
+
+The model and runtime licenses are included under `src-tauri/licenses/nemotron-3-diarization` and inside the bundled `nemo-speech/share/licenses` directory.
+
+svodka stores API keys in macOS Keychain or Windows Credential Manager. Application logs are written to the platform log directory as `openspeek.log`. [Signing and notarization](SIGNING.md)

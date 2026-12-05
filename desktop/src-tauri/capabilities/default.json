@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main-window",
+  "description": "Desktop application main window",
+  "windows": ["main", "settings"],
+  "permissions": ["core:default"]
+}

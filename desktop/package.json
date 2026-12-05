@@ -1,0 +1,15 @@
+{
+  "name": "openspeek-desktop",
+  "private": true,
+  "scripts": {
+    "dev": "tauri dev",
+    "check": "cargo check --manifest-path src-tauri/Cargo.toml",
+    "prepare-runtime": "node scripts/prepare-runtime.cjs",
+    "build": "npm run prepare-runtime && tauri build --config src-tauri/tauri.bundle.conf.json",
+    "build:signed": "node scripts/build-signed.cjs"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.0.0",
+    "ffmpeg-static": "5.3.0"
+  }
+}
