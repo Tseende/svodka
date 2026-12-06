@@ -26,11 +26,6 @@
                         <span>Шаблоны итогов</span>
                         <span class="settings-dirty" role="img" aria-label="Есть несохранённые изменения" title="Есть несохранённые изменения" hidden></span>
                     </button>
-                    <button class="nav-item settings-category" type="button" data-settings-panel="settings-glossary" aria-controls="settings-glossary">
-                        <svg class="icon" aria-hidden="true"><use href="#i-glossary"></use></svg>
-                        <span>Словарь</span>
-                        <span class="settings-dirty" role="img" aria-label="Есть несохранённые изменения" title="Есть несохранённые изменения" hidden></span>
-                    </button>
                 </nav>
             </aside>
             <div class="settings-content">
@@ -100,10 +95,10 @@
                             <div class="settings-actions">
                                 <button type="button" class="btn btn-primary btn-small" id="saveKeyBtn" disabled>Сохранить ключ</button>
                                 <button type="button" class="btn btn-quiet btn-small" id="showKeyToggle">Показать</button>
-                                <button type="button" class="btn btn-quiet btn-small" id="removeDeepseekBtn" hidden>Отключить DeepSeek</button>
+                                <button type="button" class="btn btn-quiet btn-small" id="disconnectProviderBtn" hidden>Отключить</button>
                             </div>
                             <p class="settings-hint" id="settingsHint" role="status"></p>
-                            <details class="settings-details">
+                            <details class="settings-details" id="keyStorageHelp">
                                 <summary>Где хранится ключ<svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg></summary>
                                 <div class="settings-details-body"><p>API-ключ хранится в защищённом хранилище системы. Остальные настройки хранятся в файле <code id="settingsFilePath">…</code>.</p></div>
                             </details>
@@ -164,35 +159,19 @@
                         <div class="settings-field">
                             <label for="transcriptionMode" id="transcriptionModeTitle">Расшифровка аудио</label>
                             <select id="transcriptionMode" data-model-select aria-describedby="transcriptionHint">
-                                <option value="local" selected>На этом компьютере · GigaAM</option>
-                                <option value="cloud">Облако · Whisper</option>
+                                <option value="local" selected>Локально · GigaAM</option>
+                                <option value="cloud" disabled hidden>Облако · Whisper</option>
                             </select>
                             <small id="transcriptionHint">Аудио остаётся на компьютере. Для отчёта текст отправляется провайдеру выбранной модели.</small>
                         </div>
+                        <label class="settings-row">
+                            <span><strong>Исправлять расшифровку звонка</strong><small>После записи отправлять текст подключённому ИИ-провайдеру для исправления пунктуации и ошибок распознавания. Метки говорящих и время сохраняются.</small></span>
+                            <span class="settings-switch"><input type="checkbox" role="switch" id="callTranscriptCleanup" disabled><span class="settings-switch-track" aria-hidden="true"></span></span>
+                        </label>
                     </div>
                     <div class="settings-apply">
                         <p class="settings-feedback" id="transcriptionSettingsHint" role="status">Загружаем настройки…</p>
                         <button type="button" class="btn btn-primary btn-small" id="saveTranscriptionBtn" disabled>Применить</button>
-                    </div>
-                </section>
-                <section class="settings-panel" id="settings-glossary" aria-labelledby="settings-glossary-title" hidden>
-                    <header class="settings-panel-header">
-                        <h2 tabindex="-1" id="settings-glossary-title">Словарь</h2>
-                        <p>Добавьте имена, названия и термины. Указанные варианты заменяются в новых расшифровках встреч. Похожие слова показываются как подсказки для проверки.</p>
-                    </header>
-                    <div class="settings-surface">
-                        <form id="glossaryForm">
-                            <fieldset id="glossaryFields" class="glossary-fields" disabled>
-                                <div id="glossaryEntries" class="glossary-entries"></div>
-                                <p id="glossaryEmpty" class="settings-hint" hidden>Словарь пока пуст.</p>
-                                <div class="settings-actions">
-                                    <button class="btn btn-quiet btn-small" id="glossaryAdd" type="button">Добавить термин</button>
-                                    <button class="btn btn-primary btn-small" id="glossarySave" type="submit" disabled>Сохранить словарь</button>
-                                </div>
-                            </fieldset>
-                            <p id="glossaryStatus" class="settings-hint" role="status">Загружаем словарь…</p>
-                            <button class="btn btn-quiet btn-small" id="glossaryRetry" type="button" hidden>Повторить загрузку</button>
-                        </form>
                     </div>
                 </section>
                 <section class="settings-panel" id="settings-reports" aria-labelledby="settings-reports-title" hidden>
@@ -200,17 +179,22 @@
                         <h2 tabindex="-1" id="settings-reports-title">Шаблоны итогов</h2>
                         <p>Задайте структуру итогов встречи и выберите, какие шаблоны будут доступны при анализе.</p>
                     </header>
-                    <section class="settings-group" aria-labelledby="reportTemplateEditorTitle">
-                        <h3 id="reportTemplateEditorTitle">Мои шаблоны</h3>
+                    <fieldset class="settings-report-types report-type-settings" aria-describedby="reportTypeHint">
+                        <legend class="visually-hidden">Шаблоны в меню «Тип анализа»</legend>
+                        <select id="analysisType" hidden aria-label="Шаблоны итогов"></select>
+                        <div class="report-type-options" id="reportTypeOptions"></div>
+                        <div class="report-type-actions">
+                            <p class="settings-hint" id="reportTypeHint">Выберите шаблон для редактирования или включите его в меню анализа.</p>
+                            <button class="btn btn-quiet btn-small" type="button" id="showAllReportTypes" disabled>Показать все</button>
+                        </div>
+                    </fieldset>
+                    <button type="button" class="btn btn-secondary btn-small" id="newReportTemplate" aria-controls="reportTemplateEditor" disabled>Создать свой шаблон</button>
+                    <p class="settings-hint" id="reportTemplateStatus" role="status"></p>
+                    <button class="btn btn-quiet btn-small" id="retryReportTemplates" type="button" hidden>Повторить загрузку</button>
+                    <section class="settings-group" id="reportTemplateEditor" aria-labelledby="reportTemplateEditorTitle" hidden>
+                        <h3 id="reportTemplateEditorTitle">Редактор шаблонов</h3>
                         <form id="reportTemplateForm" class="report-template-form">
                             <fieldset id="reportTemplateFields" class="report-template-fields" disabled>
-                                <div class="report-template-meta">
-                                    <div class="settings-field" id="reportTemplateChoiceField" hidden>
-                                        <label for="reportTemplateChoice">Сохранённые шаблоны</label>
-                                        <select id="reportTemplateChoice"></select>
-                                    </div>
-                                    <button type="button" class="btn btn-secondary btn-small" id="newReportTemplate">Создать шаблон</button>
-                                </div>
                                 <div class="settings-field report-template-name">
                                     <label for="reportTemplateName">Название в меню анализа</label>
                                     <input id="reportTemplateName" required maxlength="80" placeholder="Например, «Итоги планёрки»">
@@ -230,11 +214,9 @@
                                 <div class="report-template-actions">
                                     <button type="submit" class="btn btn-primary btn-small">Сохранить шаблон</button>
                                     <button type="button" class="btn btn-secondary btn-small" id="insertReportTemplateExample">Вставить пример</button>
-                                    <button type="button" class="btn btn-quiet btn-small" id="deleteReportTemplate" hidden>Удалить</button>
+                                    <button type="button" class="btn btn-quiet btn-small" id="closeReportTemplate">Закрыть</button>
                                 </div>
                             </fieldset>
-                            <p class="settings-hint" id="reportTemplateStatus" role="status"></p>
-                            <button class="btn btn-quiet btn-small" id="retryReportTemplates" type="button" hidden>Повторить загрузку</button>
                         </form>
                     </section>
                     <section class="settings-group" aria-labelledby="reportDefaultsTitle">
@@ -248,17 +230,8 @@
                                     <option value="Medium" selected>Средне</option>
                                     <option value="Long">Подробно</option>
                                 </select>
-                                <small id="lengthModeHint">Объём итогов для встроенных шаблонов.</small>
+                                <small id="lengthModeHint">Объём итогов для шаблонов «Произвольный» и «Встреча один на один».</small>
                             </div>
-                            <fieldset class="settings-report-types report-type-settings" aria-describedby="reportTypeHint">
-                                <legend>Шаблоны в меню «Тип анализа»</legend>
-                                <div class="report-type-options" id="reportTypeOptions"></div>
-                                <small>«Правка расшифровки» исправляет пунктуацию и явные ошибки распознавания без пересказа. Исходная расшифровка не меняется; для правки текст отправляется провайдеру выбранной модели.</small>
-                                <div class="report-type-actions">
-                                    <p class="settings-hint" id="reportTypeHint">В меню должен остаться хотя бы один шаблон.</p>
-                                    <button class="btn btn-quiet btn-small" type="button" id="showAllReportTypes" disabled>Показать все</button>
-                                </div>
-                            </fieldset>
                         </div>
                     </section>
                 </section>
@@ -309,7 +282,7 @@
                                 </div>
                             </div>
                             <label class="settings-row">
-                                <span><strong>Вставлять текст в активное поле</strong><small>Без автовставки текст копируется в буфер обмена.</small></span>
+                                <span><strong>Вставлять текст в активное поле</strong><small>Поставьте курсор в поле другого приложения и начните диктовку сочетанием клавиш. Оставьте курсор там до окончания расшифровки. При выключенной вставке текст можно вставить из буфера обмена.</small></span>
                                 <span class="settings-switch">
                                     <input type="checkbox" role="switch" id="nativeAutoPaste" disabled>
                                     <span class="settings-switch-track" aria-hidden="true"></span>

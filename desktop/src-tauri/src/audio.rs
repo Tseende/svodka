@@ -40,6 +40,10 @@ pub struct Devices {
     system_capture: bool,
 }
 #[derive(Serialize)]
+pub struct RecordingStarted {
+    system_capture: bool,
+}
+#[derive(Serialize)]
 pub struct RecordingResult {
     recording_id: String,
     duration_ms: u64,
@@ -92,7 +96,7 @@ pub async fn start_recording(
     state: tauri::State<'_, AudioState>,
     mode: String,
     device: Option<String>,
-) -> Result<(), String> {
+) -> Result<RecordingStarted, String> {
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || start_recording_blocking(&state, mode, device))
         .await
@@ -102,7 +106,7 @@ fn start_recording_blocking(
     state: &AudioState,
     mode: String,
     device: Option<String>,
-) -> Result<(), String> {
+) -> Result<RecordingStarted, String> {
     if mode != "dictation" && mode != "meeting" {
         return Err("Unknown recording mode".into());
     }
@@ -118,13 +122,13 @@ fn start_recording_blocking(
     let (ready_tx, ready_rx) = mpsc::sync_channel(1);
     let handle = thread::spawn(move || capture(meeting, device, stop_rx, ready_tx));
     match ready_rx.recv_timeout(Duration::from_secs(30)) {
-        Ok(Ok(())) => {
+        Ok(Ok(system_capture)) => {
             inner.active = Some(Session {
                 meeting,
                 stop: stop_tx,
                 thread: handle,
             });
-            Ok(())
+            Ok(RecordingStarted { system_capture })
         }
         Ok(Err(e)) => {
             let _ = handle.join();
@@ -483,7 +487,7 @@ fn capture(
     meeting: bool,
     device_name: Option<String>,
     stop: mpsc::Receiver<()>,
-    ready: mpsc::SyncSender<Result<(), String>>,
+    ready: mpsc::SyncSender<Result<bool, String>>,
 ) -> Result<Recorded, String> {
     let result = capture_inner(meeting, device_name, stop, &ready);
     if let Err(ref e) = result {
@@ -495,7 +499,7 @@ fn capture_inner(
     meeting: bool,
     device_name: Option<String>,
     stop: mpsc::Receiver<()>,
-    ready: &mpsc::SyncSender<Result<(), String>>,
+    ready: &mpsc::SyncSender<Result<bool, String>>,
 ) -> Result<Recorded, String> {
     let host = cpal::default_host();
     let mic = match device_name {
@@ -536,7 +540,7 @@ fn capture_inner(
     } else {
         (None, false)
     };
-    ready.send(Ok(())).map_err(|e| e.to_string())?;
+    ready.send(Ok(system_stream.is_some())).map_err(|e| e.to_string())?;
     let _ = stop.recv();
     let duration = start.elapsed();
     drop(mic_stream);

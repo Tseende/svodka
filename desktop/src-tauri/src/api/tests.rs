@@ -105,7 +105,20 @@ fn report_template_preserves_markdown_whitespace() {
             .error_for_status()
             .unwrap();
         let listed: Value = listed.json().await.unwrap();
-        assert_eq!(listed["templates"][0]["prompt"], prompt);
+        let templates = listed["templates"].as_array().unwrap();
+        assert!(templates.contains(&saved["template"]));
+        let builtin = templates.iter().find(|t| t["name"] == "Произвольный").unwrap();
+        let id = builtin["id"].as_i64().unwrap();
+        let row = format!("{endpoint}/{id}");
+        client.put(&row).bearer_auth("test-token")
+            .json(&json!({"name":"Мой шаблон","prompt":prompt})).send().await.unwrap().error_for_status().unwrap();
+        let types: Value = client.get(format!("{url}/api/types")).bearer_auth("test-token")
+            .send().await.unwrap().json().await.unwrap();
+        assert_eq!(types["types"]["Arbitrary"], "Мой шаблон");
+        assert_eq!(client.delete(row).bearer_auth("test-token").send().await.unwrap().status(), 204);
+        let db = Store::new(data.path().join("analysis_history.db"));
+        db.init().unwrap();
+        assert!(db.get_template(id).unwrap().is_none());
     });
 }
 

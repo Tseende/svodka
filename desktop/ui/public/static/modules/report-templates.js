@@ -12,9 +12,9 @@ function renderReportTemplateOptions(select, templates) {
     const selected = select.value;
     select.querySelectorAll('[data-report-template]').forEach(node => node.remove());
     for (const template of templates) {
-        const type = `Custom-${template.id}`;
+        const type = ({ [-2]: 'Arbitrary', [-1]: 'OneOnOne' })[template.id] || `Custom-${template.id}`;
         const option = new Option(template.name, type);
-        option.dataset.reportTemplate = '';
+        option.dataset.reportTemplate = String(template.id);
         select.add(option);
     }
     if (Array.from(select.options).some(option => option.value === selected)) select.value = selected;
@@ -29,6 +29,7 @@ function initReportTemplatePicker(select, refresh) {
             if (id !== requestId) return;
             renderReportTemplateOptions(select, templates);
             refresh();
+            updatePrimaryActionState();
         } catch (error) {
             console.warn('Не удалось загрузить шаблоны для анализа.', error);
         }
@@ -40,8 +41,7 @@ function initReportTemplatePicker(select, refresh) {
 function initReportTemplateEditor() {
     const form = document.getElementById('reportTemplateForm');
     const fields = document.getElementById('reportTemplateFields');
-    const choiceField = document.getElementById('reportTemplateChoiceField');
-    const choice = document.getElementById('reportTemplateChoice');
+    const editor = document.getElementById('reportTemplateEditor');
     const name = document.getElementById('reportTemplateName');
     const prompt = document.getElementById('reportTemplatePrompt');
     const preview = document.getElementById('reportTemplatePreview');
@@ -49,7 +49,7 @@ function initReportTemplateEditor() {
     const previewMode = document.getElementById('reportTemplatePreviewMode');
     const create = document.getElementById('newReportTemplate');
     const insertExample = document.getElementById('insertReportTemplateExample');
-    const remove = document.getElementById('deleteReportTemplate');
+    const close = document.getElementById('closeReportTemplate');
     const status = document.getElementById('reportTemplateStatus');
     const retry = document.getElementById('retryReportTemplates');
     const example = [
@@ -93,28 +93,34 @@ function initReportTemplateEditor() {
         return name.value !== (template?.name || '') || prompt.value !== (template?.prompt || '');
     }
 
-    function fillEditor() {
-        editingId = choice.value;
-        const template = templates.find(item => String(item.id) === choice.value);
-        name.value = template?.name || '';
-        prompt.value = template?.prompt || '';
-        remove.hidden = !template;
-        insertExample.hidden = !!prompt.value.trim();
-        setSettingsDirty('reports', false);
-        if (!preview.hidden) showPreview(true);
+    function openEditor(id) {
+        if (fields.disabled || (!editor.hidden && id !== editingId && !canDiscardDraft())) return;
+        if (editor.hidden || editingId !== id) {
+            editingId = id;
+            const template = templates.find(item => String(item.id) === id);
+            name.value = template?.name || '';
+            prompt.value = template?.prompt || '';
+            insertExample.hidden = !!prompt.value.trim();
+            setSettingsDirty('reports', false);
+        }
+        editor.hidden = false;
+        document.getElementById('reportTemplateEditorTitle').textContent = id ? 'Редактировать шаблон' : 'Новый шаблон';
+        status.textContent = '';
+        showPreview(false);
+        name.focus();
     }
 
-    function renderTemplates(selectedId = templates[0]?.id ?? '') {
+    function closeEditor() {
+        editor.hidden = true;
+        editingId = '';
+        form.reset();
+        setSettingsDirty('reports', false);
+        create.focus();
+    }
+
+    function renderTemplates() {
         renderReportTemplateOptions(analysisType, templates);
         refreshReportTypeVisibility();
-        const placeholder = new Option('Выберите шаблон', '');
-        placeholder.hidden = true;
-        placeholder.disabled = true;
-        choice.replaceChildren(placeholder, ...templates.map(template => new Option(template.name, template.id)));
-        choice.value = String(selectedId);
-        choiceField.hidden = templates.length === 0;
-        renderCustomSelectOptions(choice);
-        fillEditor();
     }
 
     async function load() {
@@ -123,7 +129,7 @@ function initReportTemplateEditor() {
         try {
             ({ templates } = await requestReportTemplates());
             renderTemplates();
-            fields.disabled = false;
+            create.disabled = fields.disabled = false;
             status.textContent = '';
         } catch (error) {
             status.textContent = `Не удалось загрузить шаблоны. ${error.message}`;
@@ -153,23 +159,9 @@ function initReportTemplateEditor() {
     editMode.addEventListener('click', () => showPreview(false));
     previewMode.addEventListener('click', () => showPreview(true));
 
-    choice.addEventListener('change', () => {
-        if (!canDiscardDraft()) {
-            choice.value = editingId;
-            syncCustomSelect(choice);
-            return;
-        }
-        status.textContent = '';
-        fillEditor();
-    });
-    create.addEventListener('click', () => {
-        if (!canDiscardDraft()) return;
-        choice.value = '';
-        syncCustomSelect(choice);
-        status.textContent = '';
-        showPreview(false);
-        fillEditor();
-        name.focus();
+    create.addEventListener('click', () => openEditor(''));
+    close.addEventListener('click', () => {
+        if (canDiscardDraft()) closeEditor();
     });
 
     form.addEventListener('submit', async event => {
@@ -198,7 +190,8 @@ function initReportTemplateEditor() {
                 body: JSON.stringify({ name: label, prompt: instructions }),
             });
             templates = id ? templates.map(item => item.id === template.id ? template : item) : [...templates, template];
-            renderTemplates(template.id);
+            renderTemplates();
+            closeEditor();
             status.textContent = 'Шаблон сохранён.';
             void window.__openSpeekReportTemplatesChanged();
         } catch (error) {
@@ -208,15 +201,16 @@ function initReportTemplateEditor() {
         }
     });
 
-    remove.addEventListener('click', async () => {
-        const id = editingId;
-        if (!id || fields.disabled || !window.confirm(`Удалить шаблон «${name.value}»?`)) return;
+    async function deleteTemplate(id) {
+        const template = templates.find(item => String(item.id) === id);
+        if (!template || fields.disabled || !window.confirm(`Удалить шаблон «${template.name}»?`)) return;
         fields.disabled = true;
         status.textContent = 'Удаляем шаблон…';
         try {
             await requestReportTemplates(`/${id}`, { method: 'DELETE' });
             templates = templates.filter(item => String(item.id) !== id);
             renderTemplates();
+            if (editingId === id) closeEditor();
             status.textContent = 'Шаблон удалён.';
             void window.__openSpeekReportTemplatesChanged();
         } catch (error) {
@@ -224,6 +218,17 @@ function initReportTemplateEditor() {
         } finally {
             fields.disabled = false;
         }
+    }
+
+    document.getElementById('reportTypeOptions').addEventListener('click', event => {
+        const button = event.target.closest('button[data-template-action]');
+        if (!button || fields.disabled) return;
+        const id = button.dataset.templateId;
+        if (button.dataset.templateAction === 'delete') {
+            void deleteTemplate(id);
+            return;
+        }
+        openEditor(id);
     });
 
     retry.addEventListener('click', load);

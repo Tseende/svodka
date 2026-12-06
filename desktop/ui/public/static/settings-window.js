@@ -7,7 +7,7 @@ const providerPicker = document.getElementById('keyProvider');
 function updateTranscriptionHint() {
     const local = transcriptionModeSelect.value === LOCAL_TRANSCRIPTION_MODE;
     document.getElementById('transcriptionHint').textContent = local
-        ? 'Аудио остаётся на компьютере. При первом запуске скачивается модель GigaAM (около 245 МБ).'
+        ? (connectionSettings?.openrouter_configured ? 'Аудио остаётся на компьютере.' : 'Аудио остаётся на компьютере. Для Whisper подключите OpenRouter в разделе «Облачные модели».')
         : 'Аудио отправляется в OpenRouter. Ключ и модель Whisper можно настроить в разделе «Облачные модели».';
 }
 
@@ -15,7 +15,7 @@ const actions = [
     ['saveKeyBtn', () => void saveApiKey()],
     ['showKeyToggle', toggleKeyVisibility],
     ['providerAccountBtn', () => void openProviderPage(KEY_PROVIDERS[selectedKeyProvider].url)],
-    ['removeDeepseekBtn', () => void saveApiKey(true)],
+    ['disconnectProviderBtn', () => void saveApiKey(true)],
     ['retrySettings', () => void loadSettings()],
     ['saveModelsBtn', () => void saveSettingGroup('models')],
     ['saveWhisperBtn', () => void saveSettingGroup('whisper')],
@@ -63,6 +63,8 @@ window.addEventListener('storage', event => {
     if (event.key === TRANSCRIPTION_MODE_STORAGE_KEY || event.key === null) syncTranscriptionPreference();
 });
 
+const cleanup = document.getElementById('callTranscriptCleanup');
+const setCleanupChecked = initSettingsSwitch(cleanup);
 initThemeSettings();
 applyTheme(getPreferredTheme());
 initSettingsWorkspace();
@@ -75,6 +77,5 @@ participantSelect.addEventListener('change', () => saveCallParticipantCount(part
 
 const refreshReportTypeVisibility = initReportTypeVisibility(analysisType);
 initReportTemplateEditor();
-initGlossaryEditor();
 void loadSettings();
 void updateRecordingFolder();

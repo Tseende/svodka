@@ -32,9 +32,10 @@ function callRecordingContext(samples, mode, consent = false, participantCount =
     document: { getElementById: id => elements[id] },
     window: { __openSpeekInvoke: async (name, args) => {
       commands.push([name, args?.mode]);
+      if (name === 'start_recording') return { system_capture: true };
     } },
     fetchRecordedAudio: async () => new Blob([samples], { type: 'audio/wav' }),
-    clearRecordingPlayback() {}, setCallRecordButton() {}, updatePrimaryActionState() {},
+    showSystemAudioState() {}, clearRecordingPlayback() {}, setCallRecordButton() {}, updatePrimaryActionState() {},
     dictationBusy: false, callRecordingPendingRead: false, callRecordingActive: false, dictationRecording: false,
     analysisInProgress: false, MIN_RECORDING_BYTES: 2048,
     transcriptionModeSelect: { value: mode }, LOCAL_TRANSCRIPTION_MODE: 'local',

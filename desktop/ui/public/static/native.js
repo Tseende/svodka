@@ -48,11 +48,11 @@ async function nativeRecordingSignals(blob) {
                 mic += left * left; system += right * right; count++;
             }
             if (Math.sqrt(mic / count) >= 0.003) micActive++;
-            if (Math.sqrt(system / count) >= 0.012) systemActive++;
+            if (Math.sqrt(system / count) >= 0.003) systemActive++;
             windows++;
         }
     }
-    return { mic: windows > 0 && micActive / windows >= 0.1, system: windows > 0 && systemActive / windows >= 0.18 };
+    return { mic: windows > 0 && micActive >= Math.min(windows, 2), system: windows > 0 && systemActive >= Math.min(windows, 2) };
 }
 
 async function fetchRecordedAudio(id) {
@@ -63,6 +63,14 @@ async function fetchRecordedAudio(id) {
     return response.blob();
 }
 
+let systemCaptureAvailable = false;
+
+function showSystemAudioState(active) {
+    document.getElementById('systemAudioAvailability').textContent = active === undefined
+        ? (systemCaptureAvailable ? 'Готов к записи' : 'Недоступен')
+        : (active ? 'Записывается' : 'Только микрофон');
+}
+
 async function refreshAudioDeviceLists() {
     const devices = await window.__openSpeekInvoke('audio_devices');
     const microphone = document.getElementById('microphoneSelect');
@@ -70,12 +78,9 @@ async function refreshAudioDeviceLists() {
     for (const name of devices.inputs) microphone.add(new Option(name, name));
     syncSavedMicrophone();
 
-    document.getElementById('systemAudioAvailability').textContent =
-        devices.system_capture ? 'Системный звук записывается' : 'Системный звук недоступен';
-    const status = document.getElementById('recordingStatus');
-    if (!callRecordingActive && !recordedBlob) {
-        status.textContent = devices.system_capture ? '' : 'Системный звук недоступен';
-    }
+    systemCaptureAvailable = devices.system_capture;
+    if (!callRecordingActive) showSystemAudioState();
+
 }
 
 function syncSavedMicrophone() {
@@ -102,7 +107,8 @@ async function toggleCallRecording() {
     try {
         if (!callRecordingActive && !callRecordingPendingRead) {
             if (dictationRecording) throw new Error('Сначала завершите диктовку.');
-            await window.__openSpeekInvoke('start_recording', { mode: 'meeting', device: selectedMicrophone() });
+            const capture = await window.__openSpeekInvoke('start_recording', { mode: 'meeting', device: selectedMicrophone() });
+            showSystemAudioState(capture.system_capture);
             recordedBlob = null;
             callRecordingId = null;
             recordedParticipantCount = null;
@@ -118,6 +124,7 @@ async function toggleCallRecording() {
                 callRecordingId = stopped?.recording_id;
                 callRecordingWarning = stopped?.partial ? ' Часть аудио не записалась.' : '';
                 callRecordingActive = false;
+                showSystemAudioState();
                 callRecordingPendingRead = true;
                 try { await window.__openSpeekInvoke('archive_recording', { recordingId: callRecordingId }); } catch (error) { callRecordingWarning += ` Не удалось сохранить копию: ${error.message || error}`; }
             }
@@ -164,6 +171,7 @@ async function toggleNativeDictation() {
     try {
         if (!dictationRecording) {
             if (callRecordingActive || callRecordingPendingRead) throw new Error('Сначала завершите получение записи звонка.');
+            await window.__openSpeekInvoke('prepare_dictation_paste');
             await window.__openSpeekInvoke('start_recording', { mode: 'dictation', device: selectedMicrophone() });
             dictationRecording = true; status.textContent = 'Идёт диктовка';
         } else {
@@ -171,6 +179,7 @@ async function toggleNativeDictation() {
             dictationRecording = false; status.textContent = 'Расшифровка…';
             const body = new FormData();
             body.append('transcription_mode', 'local');
+            body.append('source_kind', 'dictation');
             body.append('transcribe_only', 'true');
             const result = await submitAudioJob(body, null, requestTimeoutSignal(180_000), stopped.recording_id);
             if (!result.transcription?.trim()) throw new Error('Речь не распознана');

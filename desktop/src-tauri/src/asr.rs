@@ -70,7 +70,7 @@ pub struct Transcription {
 pub fn gpu_device() -> Option<&'static str> {
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         Some("coreml")
-    } else if cfg!(all(windows, target_arch = "x86_64")) {
+    } else if crate::windows_gpu::available().directml {
         Some("directml")
     } else {
         None
@@ -199,9 +199,8 @@ impl AsrService {
         self.prepare()?;
         let mut guard = self.recognizer.lock().map_err(|e| e.to_string())?;
         let runtime = self.runtime_path();
-        if let Some(device) = gpu_device() {
-            // Release the cached CPU sessions before starting the GPU worker on shared memory.
-            *guard = None;
+        if let Some(device) = gpu_device().filter(|_| guard.is_none()) {
+            // Once a worker fails, reuse the CPU sessions for subsequent recordings.
             match self.recognize_on_gpu(path, is_stereo, &runtime) {
                 Ok(result) => return Ok(Transcription {
                     segments: result.segments,

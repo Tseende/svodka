@@ -84,9 +84,9 @@ function fillReasoningSelect(el, levels, selected) {
 }
 
 const KEY_PROVIDERS = {
-    openrouter: { name: 'OpenRouter', purpose: 'Отчёты, чат и Whisper', placeholder: 'sk-or-v1-…', url: 'https://openrouter.ai/keys',
+    openrouter: { name: 'OpenRouter', placeholder: 'sk-or-v1-…', url: 'https://openrouter.ai/keys',
         description: 'Ключ OpenRouter нужен для Whisper. Он также используется для отчётов и чата, если ключ DeepSeek не добавлен.' },
-    deepseek: { name: 'DeepSeek', purpose: 'Отчёты и чат', placeholder: 'sk-…', url: 'https://platform.deepseek.com/api_keys',
+    deepseek: { name: 'DeepSeek', placeholder: 'sk-…', url: 'https://platform.deepseek.com/api_keys',
         description: 'Сохранение ключа DeepSeek переключает отчёты и чат на этого провайдера.' },
 };
 const settingsGroups = {
@@ -103,7 +103,7 @@ const settingsGroups = {
         section: 'providerWhisper',
     },
     transcription: {
-        fields: { transcription_mode: 'transcriptionMode' },
+        fields: { transcription_mode: 'transcriptionMode', cleanup_transcript: 'callTranscriptCleanup' },
         button: 'saveTranscriptionBtn',
         hint: 'transcriptionSettingsHint',
         section: 'settings-transcription',
@@ -135,7 +135,8 @@ function setSettingsFeedback(id, message, error = false) {
 function settingChanges(group) {
     const entries = Object.entries(settingsGroups[group].fields);
     return Object.fromEntries(entries.flatMap(([key, id]) => {
-        const value = document.getElementById(id).value;
+        const field = document.getElementById(id);
+        const value = field.type === 'checkbox' ? field.checked : field.value;
         return savedValues.has(id) && savedValues.get(id) !== value ? [[key, value]] : [];
     }));
 }
@@ -143,7 +144,7 @@ function settingChanges(group) {
 function syncSettingsActions() {
     const key = document.getElementById('providerKeyInput').value.trim();
     document.getElementById('saveKeyBtn').disabled = savingSettings || !key;
-    document.getElementById('removeDeepseekBtn').disabled = savingSettings;
+    document.getElementById('disconnectProviderBtn').disabled = savingSettings;
     let connectionDirty = keyDrafts.size > 0;
     for (const [group, { button, section }] of Object.entries(settingsGroups)) {
         const changes = settingChanges(group);
@@ -165,7 +166,7 @@ function activeTextProvider(settings) {
 
 function providerStatus(provider) {
     if (!connectionSettings) return '';
-    return connectionSettings[provider + '_configured'] ? 'Ключ сохранён' : 'Ключ не добавлен';
+    return connectionSettings[provider + '_configured'] ? 'Ключ подключён' : 'Ключ не добавлен';
 }
 
 function renderConnectionRouting() {
@@ -178,7 +179,7 @@ function renderConnectionRouting() {
         ? KEY_PROVIDERS[provider].name
         : 'Нужен API-ключ OpenRouter или DeepSeek';
 
-    let transcriptionRoute = 'На этом компьютере · GigaAM';
+    let transcriptionRoute = 'Локально · GigaAM';
     if (savedValues.get('transcriptionMode') === CLOUD_TRANSCRIPTION_MODE) {
         transcriptionRoute = connectionSettings.openrouter_configured
             ? 'OpenRouter · Whisper'
@@ -195,7 +196,13 @@ function renderProviderStatus() {
     const description = providerStatus(selectedKeyProvider);
     status.textContent = masked ? `${description} · ${masked}` : description || 'Загружаем настройки ключей…';
     status.classList.toggle('is-ok', Boolean(saved));
-    document.getElementById('removeDeepseekBtn').hidden = !(selectedKeyProvider === 'deepseek' && saved);
+    for (const id of ['providerDescription', 'providerKeyHelp', 'saveKeyBtn', 'showKeyToggle', 'keyStorageHelp']) {
+        document.getElementById(id).hidden = Boolean(saved);
+    }
+    document.getElementById('providerKeyInput').closest('label').hidden = Boolean(saved);
+    const disconnect = document.getElementById('disconnectProviderBtn');
+    disconnect.hidden = !saved;
+    disconnect.textContent = 'Отключить ' + KEY_PROVIDERS[selectedKeyProvider].name;
     document.getElementById('providerModels').hidden = selectedKeyProvider !== activeTextProvider(connectionSettings);
     document.getElementById('providerWhisper').hidden = !(selectedKeyProvider === 'openrouter' && saved);
 
@@ -243,14 +250,26 @@ async function updateRecordingFolder(command = 'recording_folder') {
 
 function renderSettings(s, applied = {}) {
     connectionSettings = s;
-    renderConnectionRouting();
-    const picker = document.getElementById('keyProvider');
-    for (const option of picker.options) {
-        const config = KEY_PROVIDERS[option.value];
-        if (config) option.dataset.description = `${config.purpose} · ${providerStatus(option.value)}`;
+    cleanup.disabled = !activeTextProvider(s);
+    if (cleanup.disabled) localStorage.removeItem(CALL_CLEANUP_STORAGE_KEY);
+    if (cleanup.disabled || !savedValues.has(cleanup.id)) {
+        const enabled = !cleanup.disabled && localStorage.getItem(CALL_CLEANUP_STORAGE_KEY) === 'true';
+        setCleanupChecked(enabled, false);
+        savedValues.set(cleanup.id, enabled);
     }
+    const cloud = transcriptionModeSelect.querySelector('option[value="cloud"]');
+    cloud.disabled = cloud.hidden = !s.openrouter_configured;
+    if (cloud.disabled) {
+        transcriptionModeSelect.value = LOCAL_TRANSCRIPTION_MODE;
+        if (localStorage.getItem(TRANSCRIPTION_MODE_STORAGE_KEY) === CLOUD_TRANSCRIPTION_MODE) {
+            localStorage.setItem(TRANSCRIPTION_MODE_STORAGE_KEY, LOCAL_TRANSCRIPTION_MODE);
+        }
+        savedValues.set('transcriptionMode', LOCAL_TRANSCRIPTION_MODE);
+    }
+    syncTranscriptionPreference();
+    renderCustomSelectOptions(transcriptionModeSelect);
+    renderConnectionRouting();
     renderProviderStatus();
-    renderCustomSelectOptions(picker);
     document.getElementById('settingsFilePath').textContent = s.settings_file || '';
 
     const fields = [
@@ -322,7 +341,7 @@ function toggleKeyVisibility() {
 
 async function saveApiKey(remove = false) {
     const provider = selectedKeyProvider;
-    if (!provider || savingSettings || (remove && provider !== 'deepseek')) return;
+    if (!provider || savingSettings) return;
     const input = document.getElementById('providerKeyInput');
     const key = remove ? '' : input.value.trim();
     if (!key && !remove) return;
@@ -331,9 +350,10 @@ async function saveApiKey(remove = false) {
     savingSettings = picker.disabled = input.disabled = true;
     syncCustomSelect(picker);
     syncSettingsActions();
-    setSettingsFeedback('settingsHint', remove ? 'Отключаем DeepSeek…' : 'Сохраняем ключ…');
+    setSettingsFeedback('settingsHint', remove ? `Отключаем ${KEY_PROVIDERS[provider].name}…` : 'Сохраняем ключ…');
     try {
-        const settings = await requestSettings({ [provider + '_api_key']: key });
+        const change = remove && provider === 'openrouter' ? { disconnect_openrouter: true } : { [provider + '_api_key']: key };
+        const settings = await requestSettings(change);
         keyDrafts.delete(provider);
         input.value = '';
         renderSettings(settings);
@@ -343,7 +363,7 @@ async function saveApiKey(remove = false) {
             const status = document.getElementById(hint);
             if (status.textContent.startsWith('Не удалось загрузить настройки')) setSettingsFeedback(hint, '');
         }
-        setSettingsFeedback('settingsHint', remove ? 'DeepSeek отключён.' : 'Ключ сохранён.');
+        setSettingsFeedback('settingsHint', remove ? `${KEY_PROVIDERS[provider].name} отключён.` : 'Ключ сохранён.');
     } catch (error) {
         setSettingsFeedback('settingsHint', 'Не удалось сохранить ключ. ' + error.message, true);
     } finally {
@@ -357,11 +377,15 @@ async function saveSettingGroup(group) {
     const changes = settingChanges(group);
     if (savingSettings || !Object.keys(changes).length || (!connectionSettings && !changes.transcription_mode)) return;
     const { hint } = settingsGroups[group];
-    const { transcription_mode: mode, ...settings } = changes;
+    const { transcription_mode: mode, cleanup_transcript: correct, ...settings } = changes;
     savingSettings = true;
     syncSettingsActions();
     setSettingsFeedback(hint, 'Применяем настройки…');
     try {
+        if (correct !== undefined) {
+            localStorage.setItem(CALL_CLEANUP_STORAGE_KEY, String(correct));
+            savedValues.set(cleanup.id, correct);
+        }
         if (mode) {
             localStorage.setItem(TRANSCRIPTION_MODE_STORAGE_KEY, mode);
             savedValues.set('transcriptionMode', mode);

@@ -9,6 +9,7 @@ mod glossary;
 #[cfg(target_os = "macos")]
 mod macos_paste;
 mod process;
+mod windows_gpu;
 #[cfg(windows)]
 mod windows_paste;
 #[cfg(target_os = "macos")]
@@ -410,6 +411,10 @@ fn set_auto_paste(app: tauri::AppHandle, enabled: bool) -> Result<bool, String> 
     std::fs::create_dir_all(path.parent().ok_or("Missing app data directory")?)
         .map_err(|e| e.to_string())?;
     std::fs::write(path, if enabled { "1" } else { "0" }).map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    if enabled {
+        macos_paste::request_permission();
+    }
     if !enabled {
         if let Ok(mut pending) = app.state::<PasteState>().0.lock() {
             pending.take();
@@ -433,20 +438,19 @@ fn prepare_paste(app: &tauri::AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
         let result = paste_in_external_app(rx);
-        let _ = app.emit("dictation-paste-result", result);
+        if result != "cancelled" {
+            let _ = app.emit("dictation-paste-result", result);
+        }
     });
 }
 
 #[cfg(any(windows, target_os = "macos"))]
 fn paste_in_external_app(text: std::sync::mpsc::Receiver<String>) -> String {
-    match platform_paste::capture() {
-        Ok(target) => text
-            .recv_timeout(Duration::from_secs(3600))
-            .map(|text| target.complete(&text))
-            .unwrap_or("skipped")
-            .to_owned(),
-        Err(reason) => reason.to_owned(),
-    }
+    let target = platform_paste::capture();
+    let Ok(text) = text.recv_timeout(Duration::from_secs(3600)) else {
+        return "cancelled".into();
+    };
+    target.map_or_else(|reason| reason, |target| target.complete(&text)).to_owned()
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -530,7 +534,6 @@ fn main() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _, event| {
                     if event.state() == ShortcutState::Pressed {
-                        prepare_paste(app);
                         let _ = app.emit("dictation-toggle", ());
                     }
                 })

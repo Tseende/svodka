@@ -60,43 +60,6 @@ function startAnalysisWait(timeout) {
     };
 }
 
-async function prepareDiarization(signal) {
-    const deadline = Date.now() + 20 * 60 * 1000;
-    try {
-        const prepared = await fetch(`${API_BASE_URL}/api/transcription/diarization/prepare`, { method: 'POST', signal });
-        if (!prepared.ok) return false;
-        for (;;) {
-            if (Date.now() > deadline) {
-                console.warn('Diarization preparation timed out');
-                return false;
-            }
-            const response = await fetch(`${API_BASE_URL}/api/transcription/diarization/status`, { signal });
-            if (!response.ok) return false;
-            const status = await response.json();
-            if (status.state === 'ready') return true;
-            if (status.state === 'error') {
-                console.warn('Diarization preparation failed:', status.message || status.state);
-                return false;
-            }
-            if (status.state === 'downloading') {
-                const downloaded = Number(status.downloaded_bytes);
-                const total = Number(status.total_bytes);
-                const percent = Number.isFinite(downloaded) && Number.isFinite(total) && total > 0
-                    ? Math.max(0, Math.min(100, Math.floor(100 * downloaded / total)))
-                    : 0;
-                feedProgressStep('prepare', `Скачиваем модель разделения говорящих · ${percent}%`);
-            } else {
-                feedProgressStep('prepare', 'Проверяем модель разделения говорящих');
-            }
-            await new Promise(resolve => setTimeout(resolve, 500));
-        }
-    } catch (error) {
-        if (signal?.aborted) throw signal.reason;
-        console.warn('Diarization preparation failed:', error);
-        return false;
-    }
-}
-
 function renderGigaamSetup({ state, downloaded_bytes, total_bytes, message }) {
     const visible = transcriptionModeSelect.value === LOCAL_TRANSCRIPTION_MODE
         && (state === 'downloading' || state === 'error');
@@ -246,7 +209,7 @@ function describeAnalysisInput(mode, text, file) {
     }
     const sub = [
         getSelectLabel(analysisType, analysisType.value),
-        analysisType.value === 'TranscriptCleanup' || analysisType.value.startsWith('Custom-') ? '' : HistoryUtils.lengthLabel(lengthMode?.value),
+        analysisType.value.startsWith('Custom-') ? '' : HistoryUtils.lengthLabel(lengthMode?.value),
     ].filter(Boolean).join(' · ');
     return { label, sub };
 }
@@ -254,6 +217,10 @@ function describeAnalysisInput(mode, text, file) {
 async function startAnalysis(transcribeOnly = false, mode = currentInputMode) {
     if (analysisInProgress) return;
     hideError();
+    if (!transcribeOnly && !analysisType.value) {
+        showError('Создайте шаблон итогов в настройках.');
+        return;
+    }
 
     const text = textInput.value.trim();
 
@@ -326,6 +293,7 @@ async function startAnalysis(transcribeOnly = false, mode = currentInputMode) {
 }
 
 async function analyzeText(text, file = null, signal) {
+    if (!analysisType.value) throw new Error('Создайте шаблон итогов в настройках.');
     feedProgressStart([
         ['prepare', file ? 'Чтение файла' : 'Подготовка текста'],
         ['report', 'Подготовка отчёта'],
@@ -378,18 +346,13 @@ async function analyzeAudio(transcribeOnly, { recording, file, signal } = {}) {
 
     const isCallRecording = recording?.size >= MIN_RECORDING_BYTES;
     const participantCount = isCallRecording ? (recordedParticipantCount || 2) : null;
-    const needsDiarization = isCallRecording ? participantCount >= 3 : Boolean(file);
-    if (needsDiarization) {
-        feedProgressStep('prepare', 'Проверяем модель разделения говорящих');
-        await prepareDiarization(signal);
-    }
-
     const formData = new FormData();
     
     if (isCallRecording) {
         formData.append('file', recording, 'recording.wav');
         formData.append('speaker_layout', recordedSpeakerLayout);
         formData.append('source_kind', 'call_recording');
+        formData.append('cleanup_transcript', String(localStorage.getItem(CALL_CLEANUP_STORAGE_KEY) === 'true'));
         formData.append('participant_count', String(participantCount));
     } else if (file) {
         formData.append('file', file);
@@ -527,7 +490,6 @@ function renderStandaloneTranscript(result, { recording, historyId } = {}) {
     feedTranscriptionMeta = buildTranscriptionMeta(result.metadata || {}).text;
     feedExportSource = historyId ? { kind: 'history', id: historyId } : currentTranscriptExportSource(result);
     feedSubtitleTiming = result.subtitleTiming || (result.segments?.length ? 'exact' : 'unavailable');
-    feedGlossarySuggestions = result.suggestions || [];
     const message = feedShowTranscription();
     updateChatVisibility();
 
@@ -562,7 +524,6 @@ function renderStandaloneTranscript(result, { recording, historyId } = {}) {
                 transcription: result.transcription,
                 segments: result.segments,
                 stats: result.stats,
-                suggestions: result.suggestions,
                 subtitleTiming: feedSubtitleTiming,
                 metadata: { ...result.metadata, ...report.metadata },
             };
@@ -616,7 +577,6 @@ async function displayResults(result, recording, { saved, title = null } = {}) {
             ? { kind: 'history', id: saved.id } : currentTranscriptExportSource(result),
         subtitleTiming: result.subtitleTiming || (result.segments?.length ? 'exact' : 'unavailable'),
         stats: result.stats || null,
-        suggestions: result.suggestions || [],
     });
     showResults();
 
@@ -831,6 +791,11 @@ window.addEventListener('load', async () => {
             console.warn('Backend API may not be running');
             updateServiceStatus('Сервис не подключён');
         } else {
+            const health = await response.json();
+            if (!health.cloud_transcription_available && transcriptionModeSelect.value === CLOUD_TRANSCRIPTION_MODE) {
+                transcriptionModeSelect.value = LOCAL_TRANSCRIPTION_MODE;
+                localStorage.setItem(TRANSCRIPTION_MODE_STORAGE_KEY, LOCAL_TRANSCRIPTION_MODE);
+            }
             void prepareGigaamOnStartup();
             void loadHistory();
             await refreshAudioDeviceLists().catch(error => {

@@ -248,11 +248,44 @@ function initReportTypeVisibility(select) {
                 track.className = 'settings-switch-track';
                 track.setAttribute('aria-hidden', 'true');
                 control.append(input, track);
-                label.append(name, control);
+                const row = document.createElement('div');
+                row.className = 'report-type-option';
+                label.className = 'report-type-toggle';
+                input.setAttribute('aria-label', 'Показывать в меню: ' + option.text);
+                label.append(control);
+                const actions = document.createElement('div');
+                actions.className = 'report-template-row-actions';
+                for (const [action, icon, verb] of [
+                    ['edit', 'i-pencil', 'Изменить'],
+                    ['delete', 'i-trash', 'Удалить'],
+                ]) {
+                    const button = document.createElement('button');
+                    button.type = 'button';
+                    button.className = 'icon-button icon-button-small';
+                    button.dataset.templateAction = action;
+                    button.dataset.templateId = option.dataset.reportTemplate;
+                    button.title = `${verb} шаблон «${option.text}»`;
+                    button.setAttribute('aria-label', button.title);
+                    button.append(appIcon(icon));
+                    actions.append(button);
+                }
+                row.append(name, actions, label);
                 inputs.push(input);
-                return label;
+                return row;
             });
-            container.replaceChildren(...labels);
+            container.replaceChildren();
+            let previousGroup;
+            for (const [index, row] of labels.entries()) {
+                const group = Number(select.options[index].dataset.reportTemplate) < 0
+                    ? 'По умолчанию' : 'Мои шаблоны';
+                if (group !== previousGroup) {
+                    const heading = document.createElement('h3');
+                    heading.textContent = group;
+                    container.append(heading);
+                    previousGroup = group;
+                }
+                container.append(row);
+            }
         }
         let hidden = [];
         try {

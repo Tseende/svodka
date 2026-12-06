@@ -1,12 +1,13 @@
 const LOCAL_TRANSCRIPTION_MODE = 'local';
 const CLOUD_TRANSCRIPTION_MODE = 'cloud';
 const TRANSCRIPTION_MODE_STORAGE_KEY = 'openspeek.transcriptionMode';
+const CALL_CLEANUP_STORAGE_KEY = 'openspeek.callTranscriptCleanup';
 const REPORT_LENGTH_STORAGE_KEY = 'openspeek.reportLength';
 const REPORT_TYPES_STORAGE_KEY = 'openspeek.hiddenReportTypes';
 
 function restoreAnalysisPreference(select, key) {
     const saved = localStorage.getItem(key);
-    if (Array.from(select.options).some(option => option.value === saved)) {
+    if (Array.from(select.options).some(option => option.value === saved && !option.disabled)) {
         select.value = saved;
     } else {
         const defaultOption = Array.from(select.options).find(option => option.defaultSelected);

@@ -42,7 +42,7 @@ pub struct Diarization {
 pub fn gpu_device() -> Option<&'static str> {
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         Some("metal")
-    } else if cfg!(all(windows, target_arch = "x86_64")) {
+    } else if crate::windows_gpu::available().vulkan {
         Some("vulkan")
     } else {
         None

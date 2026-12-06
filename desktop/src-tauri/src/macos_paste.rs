@@ -26,10 +26,12 @@ extern "C" {
     fn AXUIElementSetMessagingTimeout(element: CFRef, timeout: f32) -> i32;
     fn AXUIElementCopyAttributeValue(element: CFRef, attribute: CFRef, value: *mut CFRef) -> i32;
     fn AXUIElementIsAttributeSettable(element: CFRef, attribute: CFRef, settable: *mut u8) -> i32;
+    fn AXUIElementSetAttributeValue(element: CFRef, attribute: CFRef, value: CFRef) -> i32;
     fn AXUIElementGetPid(element: CFRef, pid: *mut i32) -> i32;
 }
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
+    fn CGRequestPostEventAccess() -> bool;
     fn CGPreflightPostEventAccess() -> bool;
     fn CGEventCreateKeyboardEvent(source: CFRef, key: u16, down: bool) -> CFRef;
     fn CGEventSetFlags(event: CFRef, flags: u64);
@@ -48,12 +50,12 @@ impl Drop for Owned {
     }
 }
 
-fn key(name: &str) -> Option<Owned> {
+fn cf_string(name: &str) -> Option<Owned> {
     let name = CString::new(name).ok()?;
     Owned::new(unsafe { CFStringCreateWithCString(std::ptr::null(), name.as_ptr(), UTF8) })
 }
 fn attribute(element: CFRef, name: &str) -> Option<Owned> {
-    let key = key(name)?;
+    let key = cf_string(name)?;
     let mut value = std::ptr::null();
     if unsafe { AXUIElementCopyAttributeValue(element, key.0, &mut value) } == 0 {
         Owned::new(value)
@@ -76,7 +78,7 @@ fn text_attribute(element: CFRef, name: &str) -> Option<String> {
         .map(str::to_owned)
 }
 fn settable(element: CFRef, name: &str) -> bool {
-    let Some(key) = key(name) else { return false };
+    let Some(key) = cf_string(name) else { return false };
     let mut result = 0u8;
     unsafe { AXUIElementIsAttributeSettable(element, key.0, &mut result) == 0 && result != 0 }
 }
@@ -98,6 +100,12 @@ fn focused_field(system: CFRef) -> Option<Owned> {
     }
     Some(field)
 }
+pub fn request_permission() {
+    if !permitted() {
+        unsafe { CGRequestPostEventAccess(); }
+    }
+}
+
 fn permitted() -> bool {
     unsafe { AXIsProcessTrusted() && CGPreflightPostEventAccess() }
 }
@@ -188,6 +196,15 @@ impl PasteTarget {
             || pid as u32 == std::process::id()
         {
             return "skipped";
+        }
+        // Native editors can replace the selected range directly, including an
+        // empty selection at the caret. Other editors receive Cmd+V below.
+        if settable(current.0, "AXSelectedText") {
+            if let (Some(attribute), Some(value)) = (cf_string("AXSelectedText"), cf_string(text)) {
+                if unsafe { AXUIElementSetAttributeValue(current.0, attribute.0, value.0) } == 0 {
+                    return "pasted";
+                }
+            }
         }
         let Some(down) =
             Owned::new(unsafe { CGEventCreateKeyboardEvent(std::ptr::null(), V_KEY, true) })

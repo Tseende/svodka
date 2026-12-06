@@ -159,16 +159,19 @@ impl PasteTarget {
             if clipboard().map(|s| s.replace("\r\n", "\n")) != Some(text.replace("\r\n", "\n")) {
                 return "skipped";
             }
+            // Short dictation can finish while the stop shortcut is still held.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            while [0x10, 0x11, 0x12, 0x5b, 0x5c].iter().any(|key| GetAsyncKeyState(*key) < 0) {
+                if std::time::Instant::now() >= deadline {
+                    return "skipped";
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
             let Some(current) = focused(&self.automation) else {
                 return "skipped";
             };
             if current.window != self.field.window || current.runtime_id != self.field.runtime_id {
                 return "skipped";
-            }
-            for modifier in [0x10, 0x11, 0x12, 0x5b, 0x5c] {
-                if GetAsyncKeyState(modifier) < 0 {
-                    return "skipped";
-                }
             }
             let inputs = [
                 key(0x11, KEYBD_EVENT_FLAGS(0)),
