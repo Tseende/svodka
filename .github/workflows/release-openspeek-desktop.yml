@@ -15,6 +15,8 @@ concurrency:
 env:
   OPENSPEEK_RELEASE_REPO: ${{ vars.OPENSPEEK_RELEASE_REPO || github.repository }}
   OPENSPEEK_UPDATE_KEY: ${{ vars.OPENSPEEK_UPDATE_PUBLIC_KEY }}
+  OPENSPEEK_ALLOW_INSTALLER_ONLY: ${{ vars.OPENSPEEK_ALLOW_INSTALLER_ONLY }}
+  OPENSPEEK_SIGN_OS: ${{ vars.OPENSPEEK_SIGN_OS }}
 
 jobs:
   prepare:
@@ -35,6 +37,10 @@ jobs:
           if [[ -n "$OPENSPEEK_UPDATE_KEY" && "$HAS_SIGNING_KEY" != "true" ]] ||
              [[ -z "$OPENSPEEK_UPDATE_KEY" && "$HAS_SIGNING_KEY" == "true" ]]; then
             echo "Configure the Tauri public and private keys together."
+            exit 1
+          fi
+          if [[ -z "$OPENSPEEK_UPDATE_KEY" && "$OPENSPEEK_ALLOW_INSTALLER_ONLY" != "true" ]]; then
+            echo "Configure updater keys, or explicitly enable an installer-only draft with OPENSPEEK_ALLOW_INSTALLER_ONLY=true."
             exit 1
           fi
           if [[ -n "$OPENSPEEK_UPDATE_KEY" ]]; then
@@ -64,6 +70,7 @@ jobs:
             bundle: nsis
             update_bundle: nsis
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -80,13 +87,53 @@ jobs:
       - run: npm --prefix desktop run prepare-runtime
       - run: cargo +stable test --locked --manifest-path desktop/src-tauri/Cargo.toml
       - run: node desktop/scripts/release.cjs configure
+      - name: Import Windows signing certificate
+        if: runner.os == 'Windows' && env.OPENSPEEK_SIGN_OS == 'true'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          if (!$env:WINDOWS_CERTIFICATE -or !$env:WINDOWS_CERTIFICATE_PASSWORD) {
+            throw 'Configure the Windows PFX certificate and its password.'
+          }
+          $certificateFile = Join-Path $env:RUNNER_TEMP 'openspeek-release.pfx'
+          try {
+            [IO.File]::WriteAllBytes($certificateFile, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+            $password = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+            $certificates = @(Import-PfxCertificate -FilePath $certificateFile -CertStoreLocation Cert:\CurrentUser\My -Password $password |
+              Where-Object { $_.HasPrivateKey })
+            if ($certificates.Count -ne 1) { throw 'Expected one signing certificate with a private key.' }
+            "WINDOWS_CERTIFICATE_THUMBPRINT=$($certificates[0].Thumbprint)" >> $env:GITHUB_ENV
+          } finally {
+            Remove-Item -LiteralPath $certificateFile -ErrorAction SilentlyContinue
+          }
       - name: Build installer and update package
         working-directory: desktop
+        shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_CERTIFICATE: ${{ runner.os == 'macOS' && env.OPENSPEEK_SIGN_OS == 'true' && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ runner.os == 'macOS' && env.OPENSPEEK_SIGN_OS == 'true' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && env.OPENSPEEK_SIGN_OS == 'true' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          APPLE_ID: ${{ runner.os == 'macOS' && env.OPENSPEEK_SIGN_OS == 'true' && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ runner.os == 'macOS' && env.OPENSPEEK_SIGN_OS == 'true' && secrets.APPLE_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && env.OPENSPEEK_SIGN_OS == 'true' && secrets.APPLE_TEAM_ID || '' }}
+          WINDOWS_TIMESTAMP_URL: ${{ vars.WINDOWS_TIMESTAMP_URL }}
           RUSTUP_TOOLCHAIN: stable
-        run: npx --no-install tauri build --config src-tauri/tauri.release.generated.json --bundles ${{ env.OPENSPEEK_UPDATE_KEY != '' && matrix.update_bundle || matrix.bundle }}
+          RELEASE_BUNDLES: ${{ env.OPENSPEEK_UPDATE_KEY != '' && matrix.update_bundle || matrix.bundle }}
+        run: |
+          if [[ "$OPENSPEEK_SIGN_OS" == 'true' ]]; then
+            if [[ "$RUNNER_OS" == 'macOS' && ( -z "$APPLE_CERTIFICATE" || -z "$APPLE_CERTIFICATE_PASSWORD" ) ]]; then
+              echo "Configure the Apple signing certificate and its password."
+              exit 1
+            fi
+            npm run build:signed -- --prepared --config src-tauri/tauri.release.generated.json --bundles "$RELEASE_BUNDLES"
+          else
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+            npx --no-install tauri build --config src-tauri/tauri.release.generated.json --bundles "$RELEASE_BUNDLES"
+          fi
       - run: node desktop/scripts/release.cjs collect ${{ matrix.platform }} release-assets
       - uses: actions/upload-artifact@v4
         with:
@@ -117,8 +164,19 @@ jobs:
               echo "This version has already been published."
               exit 1
             fi
+            if [[ -z "$OPENSPEEK_UPDATE_KEY" && "$(gh release view "$GITHUB_REF_NAME" --repo "$OPENSPEEK_RELEASE_REPO" --json assets --jq '[.assets[].name | select(. == "latest.json")] | length')" != 0 ]]; then
+              echo "The existing draft contains an updater manifest. Rebuild with the corresponding updater keys."
+              exit 1
+            fi
             gh release upload "$GITHUB_REF_NAME" release-assets/* --clobber --repo "$OPENSPEEK_RELEASE_REPO"
           else
+            notes="Установщики svodka для macOS и Windows."
+            if [[ -z "$OPENSPEEK_UPDATE_KEY" ]]; then
+              notes="$notes В этой сборке автообновление отключено."
+            fi
+            if [[ "$OPENSPEEK_SIGN_OS" != 'true' ]]; then
+              notes="$notes Подпись ОС для этой сборки не настроена."
+            fi
             gh release create "$GITHUB_REF_NAME" release-assets/* --repo "$OPENSPEEK_RELEASE_REPO" \
-              --draft --title "svodka $GITHUB_REF_NAME" --notes "Установщики svodka для macOS и Windows."
+              --draft --title "svodka $GITHUB_REF_NAME" --notes "$notes"
           fi

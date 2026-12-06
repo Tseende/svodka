@@ -17,11 +17,8 @@ function renderChatMessages(messages) {
 function updateChatVisibility() {
     const ready = Boolean(currentAnalysisId && currentAnalysis);
     if (chatInput) {
+        chatInput.closest('.feed-input').hidden = !ready;
         chatInput.disabled = !ready || chatSending;
-        if (ready) chatInput.placeholder = 'Задайте вопрос по отчёту…';
-        else if (currentAnalysis) chatInput.placeholder = 'Отчёт сохраняется…';
-        else if (currentTranscription) chatInput.placeholder = 'Создайте отчёт, чтобы задать вопрос';
-        else chatInput.placeholder = 'Дождитесь окончания анализа…';
     }
     if (chatSendBtn) chatSendBtn.disabled = !ready || chatSending;
 }

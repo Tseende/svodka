@@ -2,8 +2,10 @@ mod media;
 mod records;
 mod settings;
 
-use crate::{asr::AsrService, diarization::DiarizationService, glossary::Glossary, providers, store::Store};
-use axum::extract::{DefaultBodyLimit, Multipart, Request, State};
+use crate::{
+    asr::AsrService, diarization::DiarizationService, glossary::Glossary, providers, store::Store,
+};
+use axum::extract::{DefaultBodyLimit, Multipart, Path as RoutePath, Request, State};
 use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -71,6 +73,7 @@ struct AppState {
     ffmpeg: PathBuf,
     client: reqwest::Client,
     token: Arc<str>,
+    audio: crate::audio::AudioState,
 }
 
 impl AppState {
@@ -92,8 +95,11 @@ pub(crate) fn router(
     ort_path: Option<PathBuf>,
     nemo_speech: PathBuf,
     token: &str,
+    audio: crate::audio::AudioState,
 ) -> Result<Router, String> {
-    app_state(data, ffmpeg, ort_path, nemo_speech, token).map(app_router)
+    let mut state = app_state(data, ffmpeg, ort_path, nemo_speech, token)?;
+    state.audio = audio;
+    Ok(app_router(state))
 }
 
 fn app_state(
@@ -126,6 +132,7 @@ fn app_state(
             .build()
             .map_err(|e| e.to_string())?,
         token: format!("Bearer {token}").into(),
+        audio: Default::default(),
     })
 }
 
@@ -148,7 +155,9 @@ fn app_router(state: AppState) -> Router {
         .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]);
     Router::new()
         .route("/api/health", get(health))
-        .route("/api/types", get(|| async { Json(json!({"types":{"Arbitrary":"Произвольный","OneOnOne":"Встреча один на один"}})) }))
+        .route("/api/recording/{id}", get(recording))
+        .route("/api/recording/{id}/jobs", post(media::start_recording_job).layer(DefaultBodyLimit::max(MAX_FIELD)))
+        .route("/api/types", get(|| async { Json(json!({"types":{"Arbitrary":"Произвольный","OneOnOne":"Встреча один на один","TranscriptCleanup":"Правка расшифровки"}})) }))
         .route("/api/lengths", get(|| async { Json(json!({"lengths":{"Bullet":"Буллиты","Short":"Коротко","Medium":"Средне","Long":"Подробно"}})) }))
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/analyze_text", post(analyze_text).layer(DefaultBodyLimit::max(MAX_FIELD)))
@@ -169,6 +178,27 @@ fn app_router(state: AppState) -> Router {
         .route_layer(middleware::from_fn_with_state(state.clone(), authenticate))
         .layer(cors)
         .with_state(state)
+}
+
+async fn recording_file(state: &AppState, id: String) -> ApiResult<Arc<NamedTempFile>> {
+    let audio = state.audio.clone();
+    tokio::task::spawn_blocking(move || crate::audio::finished_recording(&audio, &id))
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(ApiError::internal)?
+        .ok_or_else(|| ApiError::not_found("Запись недоступна на диске."))
+}
+
+async fn recording(State(state): State<AppState>, RoutePath(id): RoutePath<String>) -> ApiResult<Response> {
+    let recording = recording_file(&state, id).await?;
+    let file = tokio::fs::File::from_std(recording.reopen().map_err(ApiError::internal)?);
+    let length = file.metadata().await.map_err(ApiError::internal)?.len();
+    let body = axum::body::Body::from_stream(tokio_util::io::ReaderStream::with_capacity(file, 64 * 1024));
+    Ok(([
+        (header::CONTENT_TYPE, HeaderValue::from_static("audio/wav")),
+        (header::CONTENT_LENGTH, HeaderValue::from(length)),
+        (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+    ], body).into_response())
 }
 
 async fn authenticate(State(state): State<AppState>, request: Request, next: Next) -> Response {
@@ -255,14 +285,18 @@ async fn diarization_status(State(state): State<AppState>) -> Json<Value> {
 
 struct Upload {
     name: String,
-    file: NamedTempFile,
+    file: Arc<NamedTempFile>,
 }
 
 async fn read_form(form: Multipart, file_limit: usize) -> ApiResult<(Fields, Option<Upload>)> {
     read_form_with_limit(form, file_limit, MAX_FIELD).await
 }
 
-async fn read_form_with_limit(mut form: Multipart, file_limit: usize, field_limit: usize) -> ApiResult<(Fields, Option<Upload>)> {
+async fn read_form_with_limit(
+    mut form: Multipart,
+    file_limit: usize,
+    field_limit: usize,
+) -> ApiResult<(Fields, Option<Upload>)> {
     let mut fields = Fields::new();
     let mut upload = None;
     let mut field_bytes = 0;
@@ -287,7 +321,7 @@ async fn read_form_with_limit(mut form: Multipart, file_limit: usize, field_limi
                 writer.write_all(&chunk).await.map_err(ApiError::internal)?;
             }
             writer.flush().await.map_err(ApiError::internal)?;
-            upload = Some(Upload { name, file });
+            upload = Some(Upload { name, file: Arc::new(file) });
         } else {
             let mut data = Vec::new();
             while let Some(chunk) = field.chunk().await.map_err(form_error)? {
@@ -350,6 +384,7 @@ impl ReportRequest {
         let analysis_type = value(fields, "analysis_type", "Arbitrary").to_owned();
         let template = match analysis_type.as_str() {
             "Arbitrary" | "OneOnOne" => Value::Null,
+            "TranscriptCleanup" => json!({"name":"Правка расшифровки"}),
             name if name.starts_with("Custom-") => {
                 let id = name[7..]
                     .parse()

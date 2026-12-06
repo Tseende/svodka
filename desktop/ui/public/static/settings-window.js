@@ -2,14 +2,13 @@ const API_BASE_URL = '';
 const analysisType = document.getElementById('analysisType');
 const lengthMode = document.getElementById('lengthMode');
 const transcriptionModeSelect = document.getElementById('transcriptionMode');
+const providerPicker = document.getElementById('keyProvider');
 
 function updateTranscriptionHint() {
     const local = transcriptionModeSelect.value === LOCAL_TRANSCRIPTION_MODE;
-    document.getElementById('cloudTranscriptionField').hidden = local;
-    document.getElementById('localTranscriptionField').hidden = !local;
     document.getElementById('transcriptionHint').textContent = local
         ? 'Аудио остаётся на компьютере. При первом запуске скачивается модель GigaAM (около 245 МБ).'
-        : 'Аудио отправляется в OpenRouter. Для этого нужен ключ из раздела «Подключение».';
+        : 'Аудио отправляется в OpenRouter. Ключ и модель Whisper можно настроить в разделе «Облачные модели».';
 }
 
 const actions = [
@@ -19,6 +18,7 @@ const actions = [
     ['removeDeepseekBtn', () => void saveApiKey(true)],
     ['retrySettings', () => void loadSettings()],
     ['saveModelsBtn', () => void saveSettingGroup('models')],
+    ['saveWhisperBtn', () => void saveSettingGroup('whisper')],
     ['saveTranscriptionBtn', () => void saveSettingGroup('transcription')],
     ['chooseRecordingFolder', () => void updateRecordingFolder('choose_recording_folder')],
     ['clearRecordingFolder', () => void updateRecordingFolder('clear_recording_folder')],
@@ -26,17 +26,15 @@ const actions = [
 for (const [id, handler] of actions) {
     document.getElementById(id).addEventListener('click', handler);
 }
-for (const input of document.querySelectorAll('input[name="keyProvider"]')) {
-    input.addEventListener('change', () => selectKeyProvider(input.value));
-}
+providerPicker.addEventListener('change', () => selectKeyProvider(providerPicker.value));
 document.getElementById('providerKeyInput').addEventListener('input', ({ currentTarget }) => {
     if (currentTarget.value.trim()) keyDrafts.set(selectedKeyProvider, currentTarget.value);
     else keyDrafts.delete(selectedKeyProvider);
     setSettingsFeedback('settingsHint', '');
     syncSettingsActions();
 });
-for (const [group, { hint }] of Object.entries(settingsGroups)) {
-    document.getElementById(`settings-${group}`).addEventListener('change', () => {
+for (const [group, { hint, section }] of Object.entries(settingsGroups)) {
+    document.getElementById(section).addEventListener('change', () => {
         if (group === 'transcription') updateTranscriptionHint();
         if (connectionSettings && !savingSettings) setSettingsFeedback(hint, '');
         syncSettingsActions();
@@ -49,9 +47,9 @@ function syncTranscriptionPreference() {
     restoreAnalysisPreference(transcriptionModeSelect, TRANSCRIPTION_MODE_STORAGE_KEY);
     savedValues.set(transcriptionModeSelect.id, transcriptionModeSelect.value);
     if (changed) transcriptionModeSelect.value = draft;
-    const wrapper = transcriptionModeSelect.closest('.model-select');
-    if (wrapper) syncCustomSelect(wrapper);
+    syncCustomSelect(transcriptionModeSelect);
     updateTranscriptionHint();
+    renderConnectionRouting();
     syncSettingsActions();
 }
 
@@ -60,16 +58,21 @@ lengthMode.addEventListener('change', () => localStorage.setItem(REPORT_LENGTH_S
 window.addEventListener('storage', event => {
     if (event.key === REPORT_LENGTH_STORAGE_KEY || event.key === null) {
         restoreAnalysisPreference(lengthMode, REPORT_LENGTH_STORAGE_KEY);
+        syncCustomSelect(lengthMode);
     }
     if (event.key === TRANSCRIPTION_MODE_STORAGE_KEY || event.key === null) syncTranscriptionPreference();
 });
 
+initThemeSettings();
 applyTheme(getPreferredTheme());
 initSettingsWorkspace();
-selectKeyProvider('openrouter');
 syncTranscriptionPreference();
-initModelSelects();
 initCustomSelects();
+const participantSelect = document.getElementById('callParticipantCount');
+participantSelect.value = String(loadCallParticipantCount());
+syncCustomSelect(participantSelect);
+participantSelect.addEventListener('change', () => saveCallParticipantCount(participantSelect.value));
+
 const refreshReportTypeVisibility = initReportTypeVisibility(analysisType);
 initReportTemplateEditor();
 initGlossaryEditor();

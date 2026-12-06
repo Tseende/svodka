@@ -53,6 +53,11 @@ function moveInputPill(tab, direction = 0) {
 }
 
 function setInputMode(mode) {
+    if (currentInputMode === 'record' && mode !== 'record'
+        && (callRecordingActive || document.getElementById('callRecordBtn').disabled)) {
+        showError('Сначала завершите запись звонка.');
+        return false;
+    }
     const index = inputTabs.findIndex(tab => tab.dataset.mode === mode);
     const previousIndex = inputTabs.findIndex(tab => tab.dataset.mode === currentInputMode);
     currentInputMode = mode;
@@ -66,6 +71,7 @@ function setInputMode(mode) {
         moveInputPill(inputTabs[index], index - previousIndex);
     }
     updatePrimaryActionState();
+    return true;
 }
 
 function initInputTabs() {
@@ -90,7 +96,6 @@ function initInputTabs() {
         }
         event.preventDefault();
         const tab = inputTabs[next];
-        setInputMode(tab.dataset.mode);
-        tab.focus();
+        if (setInputMode(tab.dataset.mode)) tab.focus();
     });
 }

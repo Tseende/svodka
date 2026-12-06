@@ -71,7 +71,7 @@ function loadMicrophonePreference() {
     }
 }
 
-function saveMicrophonePreference() {
+function saveMicrophonePreference(microphoneSelect) {
     const micDeviceId = microphoneSelect.value || 'default';
     const micDeviceLabel = micDeviceId === 'default' ? '' : getSelectLabel(microphoneSelect, micDeviceId) || '';
     try {
@@ -97,7 +97,7 @@ function updatePrimaryActionState() {
     if (currentInputMode === 'text') {
         enabled = textInput.value.trim().length > 0;
     } else if (currentInputMode === 'upload') {
-        enabled = audioInput.files.length > 0;
+        enabled = Boolean(selectedUploadFile);
     } else if (currentInputMode === 'record') {
         enabled = Boolean(recordedBlob);
     }
@@ -105,7 +105,7 @@ function updatePrimaryActionState() {
     analyzeBtn.disabled = !enabled || callRecordingActive || analysisInProgress;
     clearBtn.disabled = callRecordingActive;
     const audioMode = currentInputMode !== 'text'
-        && !(currentInputMode === 'upload' && isTextFile(audioInput.files[0]));
+        && !(currentInputMode === 'upload' && isTextFile(selectedUploadFile));
     transcribeOnlyBtn.hidden = !audioMode;
     transcribeOnlyBtn.disabled = analyzeBtn.disabled;
 }

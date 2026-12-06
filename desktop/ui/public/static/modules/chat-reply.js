@@ -47,7 +47,7 @@ function showChatThinking(text = 'Думаю…') {
 function showChatReply(options, { pending, fullWidth = false, animate = false } = {}) {
     const content = buildFeedBot(options);
     content.classList.add('chat-reply-content');
-    const reveal = !chatReducedMotion.matches && Boolean(options.markdown.trim());
+    const reveal = !chatReducedMotion.matches && Boolean(options.markdown?.trim());
     if (!pending && animate && reveal) pending = showChatThinking(options.label);
     if (!pending) {
         const message = feedNode('div', 'msg chat-reply');

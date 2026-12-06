@@ -37,7 +37,7 @@
 
     function workInProgress() {
         return transcriptInProgress() || chatSending || dictationRecording
-            || document.getElementById('nativeDictationBtn').disabled;
+            || dictationBusy;
     }
 
     function showBusyNotice() {

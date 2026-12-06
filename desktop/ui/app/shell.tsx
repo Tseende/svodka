@@ -6,13 +6,14 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { createPortal } from 'react-dom';
 import CommandButton from '../components/command-button';
 import SvodkaWordmark from '../components/svodka-wordmark';
+import Onboarding from './onboarding';
 type BackendInfo = { baseUrl: string; token: string };
 type DesktopWindow = Window & {
   __openSpeekInvoke?: typeof invoke;
   __openSpeekReportTemplatesChanged?: () => Promise<void>;
 };
 const scripts = ['preferences-migration.js','history-utils.js','spring.js','vendor/marked.umd.js', ...['icons','markdown','nav','theme','analysis-preferences','selects','input-tabs','files','prefs','chat','feed','chat-reply','results','settings','report-templates'].map(x => `modules/${x}.js`), 'native.js', 'app.js', 'updates.js'];
-const settingsScripts = ['preferences-migration.js', ...['icons','theme','analysis-preferences','selects','settings','report-templates','glossary'].map(x => `modules/${x}.js`), 'settings-window.js', 'modules/native-settings.js'];
+const settingsScripts = ['preferences-migration.js', 'spring.js', 'vendor/marked.umd.js', ...['icons','markdown','theme','settings-switch','analysis-preferences','selects','prefs','settings','report-templates','glossary'].map(x => `modules/${x}.js`), 'settings-window.js', 'modules/native-settings.js'];
 let started = false;
 const loadedScripts = new Set<string>();
 function publishHistoryQuery(query: string, immediate: boolean) {
@@ -21,6 +22,7 @@ function publishHistoryQuery(query: string, immediate: boolean) {
 export function Desktop({ html, settingsWindow = false }: { html: string; settingsWindow?: boolean }) {
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
+  const [ready, setReady] = useState(false);
   const [historySearch, setHistorySearch] = useState<{
     mount: HTMLElement;
     region: HTMLElement;
@@ -72,9 +74,11 @@ export function Desktop({ html, settingsWindow = false }: { html: string; settin
       const mount = document.getElementById('historyCommandMount');
       const region = document.getElementById('recentTranscripts');
       if (mount && region) setHistorySearch({ mount, region });
+      setReady(true);
     })().catch(e => { started = false; initialized.current = false; setError(String(e)); });
   }, [attempt, settingsWindow]);
   return <>{error && <p role="alert">Не удалось запустить svodka: {error} <button type="button" onClick={() => { setError(''); setAttempt(n => n + 1); }}>Повторить</button></p>}<div dangerouslySetInnerHTML={markup} />
+    {!settingsWindow && ready && <Onboarding />}
     {historySearch && createPortal(
       <>
         <SvodkaWordmark />

@@ -8,37 +8,26 @@ async function requestReportTemplates(suffix = '', options) {
 }
 
 
-function renderReportTemplateOptions(select, templates, menu) {
+function renderReportTemplateOptions(select, templates) {
     const selected = select.value;
     select.querySelectorAll('[data-report-template]').forEach(node => node.remove());
-    menu?.querySelectorAll('[data-report-template]').forEach(node => node.remove());
     for (const template of templates) {
         const type = `Custom-${template.id}`;
         const option = new Option(template.name, type);
         option.dataset.reportTemplate = '';
         select.add(option);
-        if (menu) {
-            const button = document.createElement('button');
-            button.type = 'button';
-            button.className = 'custom-select-option';
-            button.dataset.value = type;
-            button.dataset.reportTemplate = '';
-            button.textContent = template.name;
-            menu.appendChild(button);
-        }
     }
     if (Array.from(select.options).some(option => option.value === selected)) select.value = selected;
 }
 
 function initReportTemplatePicker(select, refresh) {
-    const menu = document.querySelector('[data-select-target="analysisType"] .custom-select-menu');
     let requestId = 0;
     async function refreshTemplates() {
         const id = ++requestId;
         try {
             const { templates } = await requestReportTemplates();
             if (id !== requestId) return;
-            renderReportTemplateOptions(select, templates, menu);
+            renderReportTemplateOptions(select, templates);
             refresh();
         } catch (error) {
             console.warn('Не удалось загрузить шаблоны для анализа.', error);
@@ -51,36 +40,80 @@ function initReportTemplatePicker(select, refresh) {
 function initReportTemplateEditor() {
     const form = document.getElementById('reportTemplateForm');
     const fields = document.getElementById('reportTemplateFields');
+    const choiceField = document.getElementById('reportTemplateChoiceField');
     const choice = document.getElementById('reportTemplateChoice');
     const name = document.getElementById('reportTemplateName');
     const prompt = document.getElementById('reportTemplatePrompt');
+    const preview = document.getElementById('reportTemplatePreview');
+    const editMode = document.getElementById('reportTemplateEditMode');
+    const previewMode = document.getElementById('reportTemplatePreviewMode');
     const create = document.getElementById('newReportTemplate');
+    const insertExample = document.getElementById('insertReportTemplateExample');
     const remove = document.getElementById('deleteReportTemplate');
     const status = document.getElementById('reportTemplateStatus');
     const retry = document.getElementById('retryReportTemplates');
+    const example = [
+        '## Краткий итог',
+        'Опиши главное в двух предложениях.',
+        '',
+        '## Решения',
+        '- Перечисли принятые решения.',
+        '',
+        '## Следующие шаги',
+        '- Для каждого действия укажи ответственного и срок, если их назвали.',
+    ].join('\n');
     let templates = [];
+    let editingId = '';
+
+    function showPreview(show) {
+        prompt.hidden = show;
+        preview.hidden = !show;
+        editMode.setAttribute('aria-pressed', String(!show));
+        previewMode.setAttribute('aria-pressed', String(show));
+        if (!show) return;
+
+        const markdown = prompt.value;
+        const empty = !markdown.trim();
+        preview.classList.toggle('is-empty', empty);
+        if (empty) {
+            preview.textContent = 'Добавьте текст в редактор, чтобы увидеть разметку.';
+            return;
+        }
+
+        // Keep links and remote images inert while previewing template instructions.
+        const content = document.createElement('template');
+        content.innerHTML = renderMarkdown(markdown);
+        for (const link of content.content.querySelectorAll('a')) link.replaceWith(...link.childNodes);
+        for (const image of content.content.querySelectorAll('img')) image.replaceWith(image.alt);
+        preview.replaceChildren(content.content);
+    }
 
     function hasDraft() {
         const template = templates.find(item => String(item.id) === editingId);
         return name.value !== (template?.name || '') || prompt.value !== (template?.prompt || '');
     }
 
-    let editingId = '';
     function fillEditor() {
         editingId = choice.value;
         const template = templates.find(item => String(item.id) === choice.value);
         name.value = template?.name || '';
         prompt.value = template?.prompt || '';
-        create.hidden = !template;
         remove.hidden = !template;
+        insertExample.hidden = !!prompt.value.trim();
         setSettingsDirty('reports', false);
+        if (!preview.hidden) showPreview(true);
     }
 
-    function renderTemplates(editingId = '') {
+    function renderTemplates(selectedId = templates[0]?.id ?? '') {
         renderReportTemplateOptions(analysisType, templates);
         refreshReportTypeVisibility();
-        choice.replaceChildren(new Option('Новый шаблон', ''), ...templates.map(template => new Option(template.name, template.id)));
-        choice.value = String(editingId);
+        const placeholder = new Option('Выберите шаблон', '');
+        placeholder.hidden = true;
+        placeholder.disabled = true;
+        choice.replaceChildren(placeholder, ...templates.map(template => new Option(template.name, template.id)));
+        choice.value = String(selectedId);
+        choiceField.hidden = templates.length === 0;
+        renderCustomSelectOptions(choice);
         fillEditor();
     }
 
@@ -106,9 +139,24 @@ function initReportTemplateEditor() {
         input.addEventListener('input', () => setSettingsDirty('reports', hasDraft()));
     }
 
+    prompt.addEventListener('input', () => {
+        insertExample.hidden = !!prompt.value.trim();
+    });
+    insertExample.addEventListener('click', () => {
+        if (prompt.value.trim()) return;
+        prompt.value = example;
+        showPreview(false);
+        prompt.dispatchEvent(new Event('input'));
+        prompt.focus();
+    });
+
+    editMode.addEventListener('click', () => showPreview(false));
+    previewMode.addEventListener('click', () => showPreview(true));
+
     choice.addEventListener('change', () => {
         if (!canDiscardDraft()) {
             choice.value = editingId;
+            syncCustomSelect(choice);
             return;
         }
         status.textContent = '';
@@ -117,7 +165,9 @@ function initReportTemplateEditor() {
     create.addEventListener('click', () => {
         if (!canDiscardDraft()) return;
         choice.value = '';
+        syncCustomSelect(choice);
         status.textContent = '';
+        showPreview(false);
         fillEditor();
         name.focus();
     });
@@ -126,12 +176,19 @@ function initReportTemplateEditor() {
         event.preventDefault();
         if (fields.disabled) return;
         const label = name.value.trim();
-        const instructions = prompt.value.trim();
-        if (!label || !instructions) {
-            status.textContent = 'Заполните название и промпт.';
+        const instructions = prompt.value;
+        if (!label) {
+            status.textContent = 'Укажите название шаблона.';
+            name.focus();
             return;
         }
-        const id = choice.value;
+        if (!instructions.trim()) {
+            showPreview(false);
+            status.textContent = 'Добавьте структуру или инструкции для итогов встречи.';
+            prompt.focus();
+            return;
+        }
+        const id = editingId;
         fields.disabled = true;
         status.textContent = 'Сохраняем шаблон…';
         try {
@@ -152,7 +209,7 @@ function initReportTemplateEditor() {
     });
 
     remove.addEventListener('click', async () => {
-        const id = choice.value;
+        const id = editingId;
         if (!id || fields.disabled || !window.confirm(`Удалить шаблон «${name.value}»?`)) return;
         fields.disabled = true;
         status.textContent = 'Удаляем шаблон…';

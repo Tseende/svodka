@@ -40,6 +40,7 @@ struct Backend {
     ffmpeg: PathBuf,
     ort_path: Option<PathBuf>,
     nemo_speech: PathBuf,
+    audio: audio::AudioState,
 }
 
 impl Backend {
@@ -65,6 +66,7 @@ impl Backend {
             self.ort_path.clone(),
             self.nemo_speech.clone(),
             &info.token,
+            self.audio.clone(),
         )?;
         let task = tauri::async_runtime::spawn(async move {
             let result = async {
@@ -157,6 +159,52 @@ const SETTINGS_WINDOW: &str = "settings";
 
 #[derive(Default)]
 struct SettingsWindowOpening(tokio::sync::Mutex<()>);
+
+#[derive(Default)]
+struct SettingsExitGuard {
+    dirty: std::sync::atomic::AtomicBool,
+    prompt_open: std::sync::atomic::AtomicBool,
+    confirmed: std::sync::atomic::AtomicBool,
+}
+
+#[tauri::command]
+fn set_settings_dirty(window: tauri::WebviewWindow, dirty: bool) {
+    if window.label() == SETTINGS_WINDOW {
+        window
+            .state::<SettingsExitGuard>()
+            .dirty
+            .store(dirty, std::sync::atomic::Ordering::Release);
+    }
+}
+
+fn settings_block_exit(app: &tauri::AppHandle, code: Option<i32>) -> bool {
+    use std::sync::atomic::Ordering;
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+
+    let guard = app.state::<SettingsExitGuard>();
+    if guard.confirmed.swap(false, Ordering::AcqRel) || !guard.dirty.load(Ordering::Acquire) {
+        return false;
+    }
+    if !guard.prompt_open.swap(true, Ordering::AcqRel) {
+        let handle = app.clone();
+        let mut prompt = app.dialog()
+            .message("Закрыть приложение без сохранения изменений в настройках?")
+            .title("Несохранённые настройки")
+            .buttons(MessageDialogButtons::OkCancelCustom("Выйти".into(), "Остаться".into()));
+        if let Some(window) = app.get_webview_window(SETTINGS_WINDOW) {
+            prompt = prompt.parent(&window);
+        }
+        prompt.show(move |confirmed| {
+            let guard = handle.state::<SettingsExitGuard>();
+            guard.prompt_open.store(false, Ordering::Release);
+            if confirmed {
+                guard.confirmed.store(true, Ordering::Release);
+                handle.exit(code.unwrap_or(0));
+            }
+        });
+    }
+    true
+}
 
 fn window_appearance(dark: bool) -> (tauri::Theme, tauri::window::Color) {
     if dark {
@@ -306,16 +354,22 @@ fn clear_recording_folder(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn archive_recording(
+async fn archive_recording(
     app: tauri::AppHandle,
     state: tauri::State<'_, audio::AudioState>,
+    recording_id: String,
 ) -> Result<Option<String>, String> {
-    let folder = recording_folder(app)?;
-    if folder.is_empty() {
-        return Ok(None);
-    }
-    let path = audio::archive_recording(&state, std::path::Path::new(&folder))?;
-    Ok(Some(path.to_string_lossy().into_owned()))
+    let audio = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let folder = recording_folder(app)?;
+        if folder.is_empty() {
+            return Ok(None);
+        }
+        let path = audio::archive_recording(&audio, &recording_id, std::path::Path::new(&folder))?;
+        Ok(Some(path.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -484,6 +538,7 @@ fn main() {
         )
         .manage(audio::AudioState::default())
         .manage(SettingsWindowOpening::default())
+        .manage(SettingsExitGuard::default())
         .manage(updater::Updates::default())
         .manage(PasteState::default())
         .setup(|app| {
@@ -501,6 +556,7 @@ fn main() {
                 ffmpeg: ffmpeg_path(&resource_dir),
                 ort_path: ort_path(&resource_dir),
                 nemo_speech: nemo_speech_path(&resource_dir),
+                audio: app.state::<audio::AudioState>().inner().clone(),
             };
             app.manage(backend);
             updater::start(app.handle())?;
@@ -541,6 +597,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             get_backend_info,
             open_settings_window,
+            set_settings_dirty,
             sync_window_theme,
             open_external,
             get_auto_paste,
@@ -555,13 +612,13 @@ fn main() {
             clear_recording_folder,
             archive_recording,
             export::export_transcription,
+            export::export_report,
             updater::update_state,
             updater::prepare_update,
             updater::install_update,
             audio::audio_devices,
             audio::start_recording,
             audio::stop_recording,
-            audio::read_recording,
             audio::discard_recording
         ])
         .build(tauri::generate_context!())
@@ -578,8 +635,24 @@ fn main() {
                     let _ = settings.close();
                 }
             }
-            tauri::RunEvent::ExitRequested { api, .. } if recording_blocks_exit(app) => {
-                api.prevent_exit();
+            tauri::RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::Destroyed,
+                ..
+            } if label == SETTINGS_WINDOW => {
+                let guard = app.state::<SettingsExitGuard>();
+                guard.dirty.store(false, std::sync::atomic::Ordering::Release);
+            }
+            tauri::RunEvent::ExitRequested { api, code, .. }
+                if code != Some(tauri::RESTART_EXIT_CODE) =>
+            {
+                if recording_blocks_exit(app) {
+                    app.state::<SettingsExitGuard>()
+                        .confirmed.store(false, std::sync::atomic::Ordering::Release);
+                    api.prevent_exit();
+                } else if settings_block_exit(app, code) {
+                    api.prevent_exit();
+                }
             }
             tauri::RunEvent::Exit => {
                 log::info!("Desktop application stopped");

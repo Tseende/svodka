@@ -3,9 +3,12 @@ use serde::Serialize;
 use std::{
     io::{Read, Seek, SeekFrom, Write},
     path::PathBuf,
-    sync::{mpsc, Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, Mutex,
+    },
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 #[derive(Default, Clone)]
@@ -13,16 +16,22 @@ pub struct AudioState(Arc<Mutex<Inner>>);
 #[derive(Default)]
 struct Inner {
     active: Option<Session>,
+    finalizing: bool,
     installing_update: bool,
-    last: Option<PathBuf>,
+    last_call: Option<FinishedRecording>,
+    last_dictation: Option<FinishedRecording>,
 }
+type FinishedRecording = (uuid::Uuid, Arc<tempfile::NamedTempFile>);
+
 struct Session {
+    meeting: bool,
     stop: mpsc::Sender<()>,
     thread: thread::JoinHandle<Result<Recorded, String>>,
 }
 struct Recorded {
-    path: PathBuf,
+    file: tempfile::NamedTempFile,
     duration_ms: u64,
+    partial: bool,
 }
 #[derive(Serialize)]
 pub struct Devices {
@@ -32,24 +41,24 @@ pub struct Devices {
 }
 #[derive(Serialize)]
 pub struct RecordingResult {
-    path: String,
+    recording_id: String,
     duration_ms: u64,
+    partial: bool,
 }
 
 pub fn is_recording(state: &AudioState) -> bool {
-    // A busy lock covers recording startup and WAV finalization as well as
-    // other audio operations. Fail closed without blocking the UI event loop.
+    // A busy lock covers recording startup and other audio operations. Fail closed without blocking the UI event loop.
     state
         .0
         .try_lock()
-        .map(|inner| inner.active.is_some())
+        .map(|inner| inner.active.is_some() || inner.finalizing)
         .unwrap_or(true)
 }
 
 pub fn begin_update(state: &AudioState) -> Result<(), String> {
     let message = || "Завершите запись или диктовку перед обновлением.".to_owned();
     let mut inner = state.0.try_lock().map_err(|_| message())?;
-    if inner.active.is_some() {
+    if inner.active.is_some() || inner.finalizing {
         return Err(message());
     }
     inner.installing_update = true;
@@ -101,7 +110,7 @@ fn start_recording_blocking(
     if inner.installing_update {
         return Err("Подождите завершения обновления.".into());
     }
-    if inner.active.is_some() {
+    if inner.active.is_some() || inner.finalizing {
         return Err("A recording is already active".into());
     }
     let meeting = mode == "meeting";
@@ -111,6 +120,7 @@ fn start_recording_blocking(
     match ready_rx.recv_timeout(Duration::from_secs(30)) {
         Ok(Ok(())) => {
             inner.active = Some(Session {
+                meeting,
                 stop: stop_tx,
                 thread: handle,
             });
@@ -137,53 +147,73 @@ pub async fn stop_recording(
         .map_err(|e| e.to_string())?
 }
 fn stop_recording_blocking(state: &AudioState) -> Result<RecordingResult, String> {
-    let mut inner = state.0.lock().map_err(|e| e.to_string())?;
-    let session = inner.active.take().ok_or("No active recording")?;
+    let session = {
+        let mut inner = state.0.lock().map_err(|e| e.to_string())?;
+        let session = inner.active.take().ok_or("No active recording")?;
+        inner.finalizing = true;
+        session
+    };
     let _ = session.stop.send(());
-    let recorded = session
-        .thread
-        .join()
-        .map_err(|_| "Recording thread failed".to_string())??;
-    if let Some(old) = inner.last.replace(recorded.path.clone()) {
-        let _ = std::fs::remove_file(old);
-    }
+    let recorded = session.thread.join();
+    let mut inner = state.0.lock().map_err(|e| e.to_string())?;
+    inner.finalizing = false;
+    let recorded = recorded.map_err(|_| "Recording thread failed".to_string())??;
+    let id = uuid::Uuid::new_v4();
+    let slot = if session.meeting {
+        &mut inner.last_call
+    } else {
+        &mut inner.last_dictation
+    };
+    *slot = Some((id, Arc::new(recorded.file)));
     Ok(RecordingResult {
-        path: recorded.path.to_string_lossy().into(),
+        recording_id: id.to_string(),
         duration_ms: recorded.duration_ms,
+        partial: recorded.partial,
     })
 }
-#[tauri::command]
-pub async fn read_recording(
-    state: tauri::State<'_, AudioState>,
-) -> Result<tauri::ipc::Response, String> {
-    let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || read_recording_blocking(&state))
-        .await
-        .map_err(|e| e.to_string())?
-}
-fn read_recording_blocking(state: &AudioState) -> Result<tauri::ipc::Response, String> {
-    let mut inner = state.0.lock().map_err(|e| e.to_string())?;
-    let path = inner.last.as_ref().ok_or("No completed recording")?;
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    let _ = std::fs::remove_file(path);
-    inner.last = None;
-    Ok(tauri::ipc::Response::new(bytes))
+pub fn finished_recording(
+    state: &AudioState,
+    id: &str,
+) -> Result<Option<Arc<tempfile::NamedTempFile>>, String> {
+    let inner = state.0.lock().map_err(|error| error.to_string())?;
+    Ok(inner
+        .last_call
+        .iter()
+        .chain(inner.last_dictation.iter())
+        .find(|(current, _)| uuid::Uuid::parse_str(id) == Ok(*current))
+        .map(|(_, file)| file.clone()))
 }
 pub fn archive_recording(
     state: &AudioState,
+    id: &str,
     directory: &std::path::Path,
 ) -> Result<PathBuf, String> {
-    let inner = state.0.lock().map_err(|e| e.to_string())?;
-    let source = inner.last.as_ref().ok_or("No completed recording")?;
+    let source = finished_recording(state, id)?.ok_or("No completed recording")?;
     let target = directory.join(format!("openspeek-{}.wav", uuid::Uuid::new_v4()));
-    std::fs::copy(source, &target).map_err(|e| format!("Could not archive recording: {e}"))?;
+    let copy = || -> std::io::Result<()> {
+        let mut staging = tempfile::NamedTempFile::new_in(directory)?;
+        std::io::copy(&mut source.reopen()?, staging.as_file_mut())?;
+        staging.as_file().sync_all()?;
+        staging.persist_noclobber(&target)?;
+        Ok(())
+    };
+    copy().map_err(|error| format!("Could not archive recording: {error}"))?;
     Ok(target)
 }
 #[tauri::command]
-pub fn discard_recording(state: tauri::State<'_, AudioState>) -> Result<(), String> {
+pub fn discard_recording(
+    state: tauri::State<'_, AudioState>,
+    recording_id: String,
+) -> Result<(), String> {
     let mut inner = state.0.lock().map_err(|e| e.to_string())?;
-    if let Some(path) = inner.last.take() {
-        let _ = std::fs::remove_file(path);
+    let inner = &mut *inner;
+    for slot in [&mut inner.last_call, &mut inner.last_dictation] {
+        if slot
+            .as_ref()
+            .is_some_and(|(id, _)| uuid::Uuid::parse_str(&recording_id) == Ok(*id))
+        {
+            *slot = None;
+        }
     }
     Ok(())
 }
@@ -196,12 +226,7 @@ impl Drop for AudioState {
             if let Ok(inner) = lock.get_mut() {
                 if let Some(s) = inner.active.take() {
                     let _ = s.stop.send(());
-                    if let Ok(Ok(r)) = s.thread.join() {
-                        let _ = std::fs::remove_file(r.path);
-                    }
-                }
-                if let Some(p) = inner.last.take() {
-                    let _ = std::fs::remove_file(p);
+                    let _ = s.thread.join();
                 }
             }
         }
@@ -214,6 +239,7 @@ struct TrackFile {
     error: Option<String>,
     next_frame: Option<u64>,
     clock_origin: Option<(f64, u64)>,
+    resample_phase: u64,
 }
 impl Drop for TrackFile {
     fn drop(&mut self) {
@@ -238,6 +264,7 @@ fn new_track() -> Result<Track, String> {
         error: None,
         next_frame: None,
         clock_origin: None,
+        resample_phase: 0,
     })))
 }
 fn save_samples(
@@ -246,25 +273,32 @@ fn save_samples(
     rate: u32,
     samples: &[f32],
     timestamp: Option<f64>,
+    dropped_frames: u64,
 ) {
-    let count = samples.len() as u64 * 48000 / rate as u64;
-    if count == 0 {
-        return;
-    }
-    let mut bytes = Vec::with_capacity(count as usize * 2);
-    for n in 0..count {
-        let i = (n * rate as u64 / 48000) as usize;
-        let sample = (samples[i].clamp(-1.0, 1.0) * 32767.0) as i16;
-        bytes.extend_from_slice(&sample.to_le_bytes());
-    }
     if let Ok(mut t) = track.lock() {
-        if t.error.is_none() {
+        let rate = u64::from(rate);
+        let skipped = t.resample_phase + dropped_frames * 48_000;
+        let gap = skipped / rate;
+        let mut phase = skipped % rate;
+        let capacity = ((samples.len() as u64 * 48_000 + phase) / rate) as usize;
+        let mut bytes = Vec::with_capacity(capacity * 2);
+        for &sample in samples {
+            phase += 48_000;
+            let sample = (sample.clamp(-1.0, 1.0) * 32767.0) as i16;
+            while phase >= rate {
+                bytes.extend_from_slice(&sample.to_le_bytes());
+                phase -= rate;
+            }
+        }
+        t.resample_phase = phase;
+        let count = (bytes.len() / 2) as u64;
+        if count > 0 {
             // Use callback arrival only for the initial alignment. On a timestamped
             // stream, retain gaps in the media timeline without overwriting PCM.
             let next = t
                 .next_frame
-                .unwrap_or_else(|| first_sample() as u64 * 48000 / rate as u64);
-            let mut offset = next;
+                .unwrap_or_else(|| first_sample() as u64 * 48000 / rate);
+            let mut offset = next + gap;
             if let Some(timestamp) = timestamp.filter(|value| value.is_finite()) {
                 let (origin, frame) = *t.clock_origin.get_or_insert((timestamp, next));
                 let scheduled =
@@ -274,7 +308,7 @@ fn save_samples(
                     offset = scheduled;
                 }
             }
-            let result = if t.next_frame == Some(offset) {
+            let result = if t.next_frame == Some(offset) && t.error.is_none() {
                 t.file.write_all(&bytes)
             } else {
                 t.file
@@ -283,14 +317,70 @@ fn save_samples(
             };
             if let Err(e) = result {
                 t.error = Some(format!("Could not write audio: {e}"));
-            } else {
-                t.next_frame = Some(offset + count);
+            }
+            t.next_frame = Some(offset + count);
+        } else if let Some(next) = t.next_frame.as_mut() {
+            *next += gap;
+            let position = *next * 2;
+            if gap > 0 {
+                if let Err(e) = t.file.seek(SeekFrom::Start(position)) {
+                    t.error = Some(format!("Could not seek audio: {e}"));
+                }
             }
         }
     }
 }
+
+struct AudioPacket {
+    first_sample: usize,
+    dropped_frames: u64,
+    rate: u32,
+    samples: Vec<f32>,
+    timestamp: Option<f64>,
+}
+
+#[derive(Clone)]
+struct TrackInput {
+    sender: mpsc::SyncSender<Option<AudioPacket>>,
+    incomplete: Arc<AtomicBool>,
+}
+
+impl TrackInput {
+    fn push(&self, packet: AudioPacket) -> bool {
+        if self.sender.try_send(Some(packet)).is_err() {
+            self.incomplete.store(true, Ordering::Relaxed);
+            return false;
+        }
+        true
+    }
+}
+
+fn track_writer(track: Track) -> (TrackInput, thread::JoinHandle<bool>) {
+    let (sender, receiver) = mpsc::sync_channel::<Option<AudioPacket>>(128);
+    let incomplete = Arc::new(AtomicBool::new(false));
+    let input = TrackInput {
+        sender,
+        incomplete: incomplete.clone(),
+    };
+    let writer = thread::spawn(move || {
+        while let Ok(Some(packet)) = receiver.recv() {
+            save_samples(
+                &track,
+                || packet.first_sample,
+                packet.rate,
+                &packet.samples,
+                packet.timestamp,
+                packet.dropped_frames,
+            );
+        }
+        incomplete.load(Ordering::Relaxed)
+    });
+    (input, writer)
+}
+
 fn collect(
-    track: &Track,
+    dropped_frames: &mut u64,
+    track: &TrackInput,
     start: Instant,
     rate: u32,
     channels: usize,
@@ -299,16 +389,26 @@ fn collect(
     let data: Vec<f32> = samples.collect();
     let frames = data.len() / channels;
     let first_sample =
-        || ((start.elapsed().as_secs_f64() * rate as f64) as usize).saturating_sub(frames);
+        ((start.elapsed().as_secs_f64() * rate as f64) as usize).saturating_sub(frames);
     let mono: Vec<f32> = data
         .chunks_exact(channels)
         .map(|f| f.iter().sum::<f32>() / channels as f32)
         .collect();
-    save_samples(track, first_sample, rate, &mono, None);
+    if track.push(AudioPacket {
+        first_sample,
+        dropped_frames: *dropped_frames,
+        rate,
+        samples: mono,
+        timestamp: None,
+    }) {
+        *dropped_frames = 0;
+    } else {
+        *dropped_frames += frames as u64;
+    }
 }
 fn input_stream(
     device: &cpal::Device,
-    track: Track,
+    track: TrackInput,
     start: Instant,
     output_device: bool,
 ) -> Result<(cpal::Stream, u32), String> {
@@ -321,16 +421,25 @@ fn input_stream(
     let rate = supported.sample_rate().0;
     let channels = supported.channels() as usize;
     let config: cpal::StreamConfig = supported.clone().into();
-    let error_track = track.clone();
+    let incomplete = track.incomplete.clone();
     let error = move |e| {
-        if let Ok(mut t) = error_track.lock() {
-            t.error = Some(format!("Audio stream failed: {e}"));
-        }
+        incomplete.store(true, Ordering::Relaxed);
+        log::warn!("Audio stream failed: {e}");
     };
+    let mut dropped_frames = 0;
     let stream = match supported.sample_format() {
         cpal::SampleFormat::F32 => device.build_input_stream(
             &config,
-            move |v: &[f32], _| collect(&track, start, rate, channels, v.iter().copied()),
+            move |v: &[f32], _| {
+                collect(
+                    &mut dropped_frames,
+                    &track,
+                    start,
+                    rate,
+                    channels,
+                    v.iter().copied(),
+                )
+            },
             error,
             None,
         ),
@@ -338,6 +447,7 @@ fn input_stream(
             &config,
             move |v: &[i16], _| {
                 collect(
+                    &mut dropped_frames,
                     &track,
                     start,
                     rate,
@@ -352,6 +462,7 @@ fn input_stream(
             &config,
             move |v: &[u16], _| {
                 collect(
+                    &mut dropped_frames,
                     &track,
                     start,
                     rate,
@@ -400,49 +511,76 @@ fn capture_inner(
     let start = Instant::now();
     let microphone = new_track()?;
     let system = new_track()?;
-    let (mic_stream, _mic_rate) = input_stream(&mic, microphone.clone(), start, false)?;
+    let (mic_input, mic_writer) = track_writer(microphone.clone());
+    let (system_input, system_writer) = track_writer(system.clone());
+    let (mic_stream, _mic_rate) = input_stream(&mic, mic_input.clone(), start, false)?;
     #[cfg(target_os = "windows")]
-    let (system_stream, _system_rate) = if meeting {
-        let d = host
+    let system_capture = || {
+        let device = host
             .default_output_device()
             .ok_or("No output device for loopback")?;
-        let (s, r) = input_stream(&d, system.clone(), start, true)?;
-        (Some(s), r)
-    } else {
-        (None, 48000)
+        input_stream(&device, system_input.clone(), start, true).map(|(stream, _)| stream)
     };
     #[cfg(target_os = "macos")]
-    let (system_stream, _system_rate) = if meeting {
-        (Some(mac_system::start(system.clone(), start)?), 48000)
-    } else {
-        (None, 48000)
-    };
+    let system_capture = || mac_system::start(system_input.clone(), start);
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let (system_stream, _system_rate): (Option<()>, u32) = if meeting {
-        return Err("System audio capture is unsupported on this platform".into());
+    let system_capture = || Err::<(), _>("System audio capture is unsupported on this platform");
+    let (system_stream, system_start_failed) = if meeting {
+        match system_capture() {
+            Ok(stream) => (Some(stream), false),
+            Err(error) => {
+                log::warn!("Recording microphone only: {error}");
+                (None, true)
+            }
+        }
     } else {
-        (None, 48000)
+        (None, false)
     };
     ready.send(Ok(())).map_err(|e| e.to_string())?;
     let _ = stop.recv();
     let duration = start.elapsed();
     drop(mic_stream);
     #[cfg(target_os = "macos")]
-    if let Some(s) = system_stream {
-        s.stop_capture().map_err(|e| e.to_string())?;
-    }
+    let system_stop_failed = system_stream.is_some_and(|stream| {
+        if let Err(error) = stream.stop_capture() {
+            log::warn!("Could not stop system audio capture cleanly: {error}");
+            return true;
+        }
+        false
+    });
     #[cfg(not(target_os = "macos"))]
     drop(system_stream);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|e| e.to_string())?
-        .as_nanos();
-    let path = std::env::temp_dir().join(format!("openspeek-{nanos}.wav"));
-    let frames = (duration.as_secs_f64() * 48000.0).ceil() as usize;
+    #[cfg(not(target_os = "macos"))]
+    let system_stop_failed = false;
+    let _ = mic_input.sender.send(None);
+    let _ = system_input.sender.send(None);
+    let mic_incomplete = mic_writer.join().map_err(|_| "Microphone writer failed")?;
+    let system_incomplete = system_writer
+        .join()
+        .map_err(|_| "System audio writer failed")?;
+    let elapsed_frames = (duration.as_secs_f64() * 48000.0).ceil() as u64;
     let mut mic = microphone.lock().map_err(|e| e.to_string())?;
     let mut sys = system.lock().map_err(|e| e.to_string())?;
-    if let Some(e) = mic.error.as_ref().or(sys.error.as_ref()) {
-        return Err(e.clone());
+    let frames = elapsed_frames
+        .max(mic.file.metadata().map_err(|e| e.to_string())?.len() / 2)
+        .max(sys.file.metadata().map_err(|e| e.to_string())?.len() / 2);
+    let channels = if meeting { 2 } else { 1 };
+    if frames > u64::from(u32::MAX - 36) / (2 * u64::from(channels)) {
+        return Err("Recording exceeds the WAV size limit".into());
+    }
+    let capture_error = mic.error.as_ref().or(sys.error.as_ref());
+    let partial = capture_error.is_some()
+        || mic_incomplete
+        || system_incomplete
+        || system_start_failed
+        || system_stop_failed;
+    if let Some(error) = capture_error {
+        if mic.file.metadata().map_or(true, |file| file.len() == 0)
+            && sys.file.metadata().map_or(true, |file| file.len() == 0)
+        {
+            return Err(error.clone());
+        }
+        log::warn!("Keeping partial audio recording: {error}");
     }
     mic.file
         .seek(SeekFrom::Start(0))
@@ -450,18 +588,15 @@ fn capture_inner(
     sys.file
         .seek(SeekFrom::Start(0))
         .map_err(|e| e.to_string())?;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let wav_file = options.open(&path).map_err(|e| e.to_string())?;
+    let file = tempfile::Builder::new()
+        .prefix("openspeek-")
+        .suffix(".wav")
+        .tempfile()
+        .map_err(|error| error.to_string())?;
     let mut writer = hound::WavWriter::new(
-        std::io::BufWriter::new(wav_file),
+        std::io::BufWriter::new(file.as_file()),
         hound::WavSpec {
-            channels: if meeting { 2 } else { 1 },
+            channels,
             sample_rate: 48000,
             bits_per_sample: 16,
             sample_format: hound::SampleFormat::Int,
@@ -470,44 +605,50 @@ fn capture_inner(
     .map_err(|e| e.to_string())?;
     let mut mb = [0u8; 8192];
     let mut sb = [0u8; 8192];
-    let mut remaining = frames;
+    let mut remaining = frames as usize;
     while remaining > 0 {
         let count = remaining.min(mb.len() / 2);
         mb.fill(0);
         sb.fill(0);
-        let _ = mic
-            .file
-            .read(&mut mb[..count * 2])
-            .map_err(|e| e.to_string())?;
+        read_track(&mut mic.file, &mut mb[..count * 2])?;
         if meeting {
-            let _ = sys
-                .file
-                .read(&mut sb[..count * 2])
-                .map_err(|e| e.to_string())?;
+            read_track(&mut sys.file, &mut sb[..count * 2])?;
         }
+        let mut samples = writer.get_i16_writer((count * usize::from(channels)) as u32);
         for i in 0..count {
-            writer
-                .write_sample(i16::from_le_bytes([mb[i * 2], mb[i * 2 + 1]]))
-                .map_err(|e| e.to_string())?;
+            samples.write_sample(i16::from_le_bytes([mb[i * 2], mb[i * 2 + 1]]));
             if meeting {
-                writer
-                    .write_sample(i16::from_le_bytes([sb[i * 2], sb[i * 2 + 1]]))
-                    .map_err(|e| e.to_string())?;
+                samples.write_sample(i16::from_le_bytes([sb[i * 2], sb[i * 2 + 1]]));
             }
         }
+        samples.flush().map_err(|e| e.to_string())?;
         remaining -= count;
     }
     writer.finalize().map_err(|e| e.to_string())?;
     Ok(Recorded {
-        path,
-        duration_ms: duration.as_millis() as u64,
+        file,
+        duration_ms: frames * 1000 / 48000,
+        partial,
     })
+}
+
+fn read_track(file: &mut std::fs::File, buffer: &mut [u8]) -> Result<(), String> {
+    let mut filled = 0;
+    while filled < buffer.len() {
+        match file.read(&mut buffer[filled..]) {
+            Ok(0) => break,
+            Ok(count) => filled += count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok(())
 }
 #[cfg(target_os = "macos")]
 mod mac_system {
     use super::*;
     use screencapturekit::prelude::*;
-    pub fn start(track: Track, start: Instant) -> Result<SCStream, String> {
+    pub(super) fn start(track: TrackInput, start: Instant) -> Result<SCStream, String> {
         let content = SCShareableContent::get()
             .map_err(|e| format!("Screen recording permission or display unavailable: {e}"))?;
         let display = content
@@ -565,17 +706,15 @@ mod mac_system {
                             );
                         }
                     }
-                    let first_sample = || {
-                        ((start.elapsed().as_secs_f64() * 48000.0) as usize)
-                            .saturating_sub(mono.len())
-                    };
-                    save_samples(
-                        &track,
+                    let first_sample = ((start.elapsed().as_secs_f64() * 48000.0) as usize)
+                        .saturating_sub(mono.len());
+                    track.push(AudioPacket {
                         first_sample,
-                        48000,
-                        &mono,
-                        sample.presentation_timestamp().as_seconds(),
-                    );
+                        dropped_frames: 0,
+                        rate: 48000,
+                        samples: mono,
+                        timestamp: sample.presentation_timestamp().as_seconds(),
+                    });
                 }
             },
             SCStreamOutputType::Audio,
@@ -601,11 +740,70 @@ mod tests {
     }
 
     #[test]
+    fn finalization_releases_audio_lock_and_blocks_new_recordings() {
+        let state = AudioState::default();
+        let (stop, stopped) = mpsc::channel();
+        let (finishing, pending) = mpsc::channel();
+        let (finish, release) = mpsc::channel();
+        state.0.lock().unwrap().active = Some(Session {
+            meeting: true,
+            stop,
+            thread: thread::spawn(move || {
+                stopped.recv().unwrap();
+                finishing.send(()).unwrap();
+                release.recv().unwrap();
+                Err("WAV write failed".into())
+            }),
+        });
+        let result = thread::scope(|scope| {
+            let stop = scope.spawn(|| stop_recording_blocking(&state));
+            pending.recv().unwrap();
+            let finalizing = state.0.try_lock().map(|inner| inner.finalizing);
+            let start_blocked = finalizing.as_ref().is_ok_and(|value| *value)
+                && start_recording_blocking(&state, "meeting".into(), None).is_err();
+            let update_blocked = begin_update(&state).is_err();
+            finish.send(()).unwrap();
+            assert!(start_blocked && update_blocked);
+            stop.join().unwrap()
+        });
+        assert_eq!(result.err().as_deref(), Some("WAV write failed"));
+        assert!(!is_recording(&state));
+    }
+
+    #[test]
+    fn resampling_keeps_fractional_frames_across_callbacks() {
+        let track = new_track().unwrap();
+        for _ in 0..441 {
+            save_samples(&track, || 0, 44_100, &[0.2; 100], None, 0);
+        }
+        let track = track.lock().unwrap();
+        assert_eq!(track.next_frame, Some(48_000));
+        assert_eq!(track.file.metadata().unwrap().len(), 96_000);
+    }
+
+    #[test]
+    fn finished_recording_lookup_matches_id_and_keeps_file_alive_for_a_reader() {
+        let state = AudioState::default();
+        let id = uuid::Uuid::new_v4();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let path = file.path().to_owned();
+        state.0.lock().unwrap().last_call = Some((id, Arc::new(file)));
+        assert!(finished_recording(&state, "invalid").unwrap().is_none());
+        let reader = finished_recording(&state, &id.to_string())
+            .unwrap()
+            .unwrap();
+        state.0.lock().unwrap().last_call = None;
+        assert!(path.exists());
+        drop(reader);
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn separate_tracks_and_wav_channels() {
         let mic = new_track().unwrap();
         let system = new_track().unwrap();
-        save_samples(&mic, || 0, 48000, &[0.5, -0.5], None);
-        save_samples(&system, || 0, 48000, &[-0.25, 0.25], None);
+        save_samples(&mic, || 0, 48000, &[0.5, -0.5], None, 0);
+        save_samples(&system, || 0, 48000, &[-0.25, 0.25], None, 0);
         let mut m = [0; 4];
         let mut s = [0; 4];
         for (track, bytes) in [(&mic, &mut m), (&system, &mut s)] {
@@ -648,9 +846,9 @@ mod tests {
     #[test]
     fn callback_jitter_does_not_insert_silence_or_overwrite_audio() {
         let track = new_track().unwrap();
-        save_samples(&track, || 2, 48000, &[0.5, -0.5], None);
-        save_samples(&track, || 20, 48000, &[0.25, -0.25], None);
-        save_samples(&track, || 1, 48000, &[1.0, -1.0], None);
+        save_samples(&track, || 2, 48000, &[0.5, -0.5], None, 0);
+        save_samples(&track, || 20, 48000, &[0.25, -0.25], None, 0);
+        save_samples(&track, || 1, 48000, &[1.0, -1.0], None, 0);
         let mut track = track.lock().unwrap();
         let mut bytes = Vec::new();
         track.file.rewind().unwrap();
@@ -665,10 +863,60 @@ mod tests {
     }
 
     #[test]
+    fn dropped_microphone_packet_leaves_silence_at_the_source_rate() {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let input = TrackInput {
+            sender,
+            incomplete: Arc::new(AtomicBool::new(false)),
+        };
+        let track = new_track().unwrap();
+        let start = Instant::now();
+        let mut dropped = 0;
+        let mut capture = |samples: &[f32]| {
+            collect(
+                &mut dropped,
+                &input,
+                start,
+                24_000,
+                1,
+                samples.iter().copied(),
+            );
+        };
+        let write_next = || {
+            let packet = receiver.recv().unwrap().unwrap();
+            save_samples(
+                &track,
+                || 0,
+                packet.rate,
+                &packet.samples,
+                packet.timestamp,
+                packet.dropped_frames,
+            );
+        };
+        capture(&[1.0]);
+        capture(&[0.5; 2]);
+        write_next();
+        capture(&[-1.0]);
+        write_next();
+        assert!(input.incomplete.load(Ordering::Relaxed));
+        let mut track = track.lock().unwrap();
+        track.file.rewind().unwrap();
+        let mut bytes = Vec::new();
+        track.file.read_to_end(&mut bytes).unwrap();
+        let samples: Vec<_> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|p| i16::from_le_bytes(*p))
+            .collect();
+        assert_eq!(samples, [32767, 32767, 0, 0, 0, 0, -32767, -32767]);
+    }
+
+    #[test]
     fn media_timestamps_keep_real_gaps_in_system_audio() {
         let track = new_track().unwrap();
-        save_samples(&track, || 3, 48000, &[0.5; 48], Some(120.0));
-        save_samples(&track, || 900, 48000, &[0.25; 48], Some(120.01));
+        save_samples(&track, || 3, 48000, &[0.5; 48], Some(120.0), 0);
+        save_samples(&track, || 900, 48000, &[0.25; 48], Some(120.01), 0);
         let mut track = track.lock().unwrap();
         let mut bytes = Vec::new();
         track.file.rewind().unwrap();

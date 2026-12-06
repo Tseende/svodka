@@ -16,7 +16,14 @@ See the official Tauri guides for [macOS signing and notarization](https://v2.ta
 
 Workflow **Prepare svodka release** запускается на теге `v<версия>`. Версия должна совпадать в `src-tauri/tauri.conf.json` и `src-tauri/Cargo.toml`, а `Cargo.lock` должен содержать ту же версию приложения. Workflow собирает DMG для Apple Silicon и Intel, а также NSIS для Windows x64, затем загружает весь комплект в один черновик. После проверки опубликуйте этот черновик как стабильный релиз. GitHub Actions может запустить workflow повторно для того же тега, пока релиз остаётся черновиком.
 
-Для выдачи установщиков участникам исходного репозитория параметры подписи обновлений можно оставить пустыми. Эта сборка использует стандартные настройки подписи Tauri для платформы. Предупреждения Gatekeeper и SmartScreen зависят от подписи установщика и настроек системы. Для публичной публикации сборок с подписью ОС используйте действующие учётные данные из разделов выше.
+Для внутреннего черновика без автообновления установите переменную Actions `OPENSPEEK_ALLOW_INSTALLER_ONLY=true`. По умолчанию отсутствие пары ключей автообновления останавливает workflow.
+
+Чтобы workflow подписывал установщики и отправлял сборки macOS на нотарификацию, установите `OPENSPEEK_SIGN_OS=true`:
+
+- macOS — секреты `APPLE_CERTIFICATE` (Developer ID Application в виде .p12 в Base64), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` и `APPLE_TEAM_ID`.
+- Windows — секреты `WINDOWS_CERTIFICATE` (.pfx в Base64), `WINDOWS_CERTIFICATE_PASSWORD` и переменная `WINDOWS_TIMESTAMP_URL`. Для этого пути нужен экспортируемый закрытый ключ в сертификате. Runner импортирует его в хранилище текущего пользователя и определяет отпечаток.
+
+Перед публикацией проверьте подписи и установку обновления на обеих ОС.
 
 ## Настройка автообновления
 

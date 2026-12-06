@@ -35,5 +35,15 @@ function run(args) {
   if (result.error) fail(result.error.message);
   if (result.status !== 0) process.exit(result.status || 1);
 }
-run([path.join(root, 'scripts', 'prepare-runtime.cjs')]);
-run([require.resolve('@tauri-apps/cli/tauri.js'), 'build', '--config', 'src-tauri/tauri.bundle.conf.json', '--config', JSON.stringify(signingConfig), '--bundles', bundles]);
+let config = 'src-tauri/tauri.bundle.conf.json';
+let prepared = false;
+const args = process.argv.slice(2);
+while (args.length) {
+  const option = args.shift();
+  if (option === '--prepared') prepared = true;
+  else if (option === '--config' && args[0]) config = args.shift();
+  else if (option === '--bundles' && args[0]) bundles = args.shift();
+  else fail(`Unsupported build argument: ${option}`);
+}
+if (!prepared) run([path.join(root, 'scripts', 'prepare-runtime.cjs')]);
+run([require.resolve('@tauri-apps/cli/tauri.js'), 'build', '--config', config, '--config', JSON.stringify(signingConfig), '--bundles', bundles]);

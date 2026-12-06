@@ -12,7 +12,8 @@ use std::{
 use uuid::Uuid;
 
 const NO_SPEECH: &str = "Не удалось расшифровать запись: в ней не найдено речи. Проверьте, что микрофон и системный звук реагируют в «Проверить звук».";
-const AUDIO_JOB_RETENTION: Duration = Duration::from_secs(900);
+const FETCHED_JOB_RETENTION: Duration = Duration::from_secs(900);
+const UNFETCHED_JOB_RETENTION: Duration = Duration::from_secs(7200);
 
 type AudioResult = ApiResult<(StatusCode, Value)>;
 
@@ -45,6 +46,7 @@ enum AudioJob {
     Running(AudioProgress),
     Finished {
         completed_at: Instant,
+        fetched_at: Option<Instant>,
         result: AudioResult,
         progress: AudioProgress,
     },
@@ -54,8 +56,17 @@ enum AudioJob {
 pub(super) struct AudioJobs(Mutex<HashMap<String, AudioJob>>);
 
 impl AudioJobs {
+    fn prune(jobs: &mut HashMap<String, AudioJob>) {
+        jobs.retain(|_, job| match job {
+            AudioJob::Running(_) => true,
+            AudioJob::Finished { fetched_at: Some(fetched), .. } => fetched.elapsed() < FETCHED_JOB_RETENTION,
+            AudioJob::Finished { completed_at, .. } => completed_at.elapsed() < UNFETCHED_JOB_RETENTION,
+        });
+    }
+
     fn start(&self) -> ApiResult<String> {
         let mut jobs = self.0.lock().map_err(ApiError::internal)?;
+        Self::prune(&mut jobs);
         if jobs
             .values()
             .filter(|job| matches!(job, AudioJob::Running(_)))
@@ -71,11 +82,13 @@ impl AudioJobs {
             let oldest = jobs
                 .iter()
                 .filter_map(|(id, job)| match job {
+                    AudioJob::Finished { fetched_at, completed_at, .. } => {
+                        Some((fetched_at.is_none(), fetched_at.unwrap_or(*completed_at), id.clone()))
+                    }
                     AudioJob::Running(_) => None,
-                    AudioJob::Finished { completed_at, .. } => Some((*completed_at, id.clone())),
                 })
                 .min();
-            if let Some((_, id)) = oldest {
+            if let Some((_, _, id)) = oldest {
                 jobs.remove(&id);
             }
         }
@@ -97,7 +110,7 @@ impl AudioJobs {
         if let Ok(mut jobs) = self.0.lock() {
             if let Some(job) = jobs.get_mut(id) {
                 if let AudioJob::Running(progress) = job {
-                    *job = AudioJob::Finished { completed_at: Instant::now(), result, progress: *progress };
+                    *job = AudioJob::Finished { completed_at: Instant::now(), fetched_at: None, result, progress: *progress };
                 }
             }
         }
@@ -105,17 +118,21 @@ impl AudioJobs {
 
     fn response(&self, id: &str) -> ApiResult<Response> {
         let result = {
-            let jobs = self.0.lock().map_err(ApiError::internal)?;
-            match jobs.get(id) {
+            let mut jobs = self.0.lock().map_err(ApiError::internal)?;
+            Self::prune(&mut jobs);
+            match jobs.get_mut(id) {
                 Some(AudioJob::Running(progress)) => Ok((
                     StatusCode::ACCEPTED, json!({"status":"processing","progress":progress}),
                 )),
-                Some(AudioJob::Finished { result, progress, .. }) => {
+                Some(AudioJob::Finished { result, progress, fetched_at, .. }) => {
+                    fetched_at.get_or_insert_with(Instant::now);
                     let (status, mut body) = match result {
                         Ok((status, body)) => (*status, body.clone()),
                         Err(error) => (error.0, json!({"detail":error.1})),
                     };
-                    body["progress"] = json!(progress);
+                    if let Some(fields) = body.as_object_mut() {
+                        fields.insert("progress".into(), json!(progress));
+                    }
                     Ok((status, body))
                 }
                 None => Err(ApiError::not_found(
@@ -136,8 +153,7 @@ impl AudioJobs {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DiarizationMode {
-    Video,
-    CallMixed,
+    Mixed,
     CallStereo,
 }
 
@@ -155,6 +171,7 @@ struct Transcript {
     fallback: Option<String>,
     cost: Option<f64>,
     device: Option<&'static str>,
+    partial: bool,
 }
 
 pub(super) async fn analyze_audio(
@@ -172,6 +189,19 @@ pub(super) async fn start_audio_job(
     form: Multipart,
 ) -> ApiResult<impl IntoResponse> {
     let (fields, upload) = read_audio_upload(form).await?;
+    queue_audio_job(state, fields, upload)
+}
+
+pub(super) async fn start_recording_job(
+    State(state): State<AppState>,
+    RoutePath(id): RoutePath<String>,
+    Json(fields): Json<Fields>,
+) -> ApiResult<impl IntoResponse> {
+    let file = super::recording_file(&state, id).await?;
+    queue_audio_job(state, fields, Upload { name: "recording.wav".into(), file })
+}
+
+fn queue_audio_job(state: AppState, fields: Fields, upload: Upload) -> ApiResult<impl IntoResponse> {
     let jobs = state.audio_jobs.clone();
     let id = jobs.start()?;
     let worker_id = id.clone();
@@ -180,10 +210,6 @@ pub(super) async fn start_audio_job(
             .await
             .unwrap_or_else(|error| Err(ApiError::internal(error)));
         jobs.finish(&worker_id, result);
-        tokio::time::sleep(AUDIO_JOB_RETENTION).await;
-        if let Ok(mut items) = jobs.0.lock() {
-            items.remove(&worker_id);
-        }
     });
     Ok((StatusCode::ACCEPTED, Json(json!({"job_id":id}))))
 }
@@ -240,8 +266,6 @@ async fn analyze_uploaded_audio(state: AppState, fields: Fields, upload: Upload,
         0
     };
     let config = state.settings.config()?;
-    let gigaam_gpu = config.gigaam_device == "gpu";
-    let diarization_gpu = config.diarization_device == "gpu";
     let report = if only {
         None
     } else {
@@ -249,24 +273,13 @@ async fn analyze_uploaded_audio(state: AppState, fields: Fields, upload: Upload,
     };
     let start = Instant::now();
     let upload = Arc::new(upload);
-    // Uploaded videos are detected from the stream layout, not from the file
-    // extension. Call recordings are always audio and skip the probe.
-    let is_video = if is_call {
-        false
-    } else {
-        let ffmpeg = state.ffmpeg.clone();
-        let path = upload.file.path().to_path_buf();
-        tokio::task::spawn_blocking(move || has_video_stream(&ffmpeg, &path))
-            .await
-            .unwrap_or(false)
-    };
-    let diarization_mode = if is_video {
-        Some(DiarizationMode::Video)
-    } else if is_call && participant_count >= 3 {
+    let diarization_mode = if !is_call {
+        Some(DiarizationMode::Mixed)
+    } else if participant_count >= 3 {
         Some(if stereo {
             DiarizationMode::CallStereo
         } else {
-            DiarizationMode::CallMixed
+            DiarizationMode::Mixed
         })
     } else {
         None
@@ -286,7 +299,7 @@ async fn analyze_uploaded_audio(state: AppState, fields: Fields, upload: Upload,
                 let wav = dir.path().join("diarization.wav");
                 extract_wav(&ffmpeg, upload.file.path(), &wav, channel)?;
                 let started = Instant::now();
-                let diarization = service.diarize(&wav, diarization_gpu)?;
+                let diarization = service.diarize(&wav)?;
                 Ok((diarization, started.elapsed().as_secs_f64()))
             })();
             jobs.update(job_id.as_deref(), |progress| {
@@ -312,7 +325,7 @@ async fn analyze_uploaded_audio(state: AppState, fields: Fields, upload: Upload,
             Ok(result) => result,
             Err((reason, models)) => {
                 log::warn!("Cloud transcription failed; switching to local transcription");
-                let mut local = local(&state, upload.clone(), stereo, gigaam_gpu).await.map_err(|e| ApiError::invalid(format!("Облачная расшифровка не удалась: {reason} Локальная расшифровка тоже не удалась: {e}")))?;
+                let mut local = local(&state, upload.clone(), stereo).await.map_err(|e| ApiError::invalid(format!("Облачная расшифровка не удалась: {reason} Локальная расшифровка тоже не удалась: {e}")))?;
                 local.fallback = Some(reason);
                 local.models = models;
                 local.models.push(local.engine.clone());
@@ -321,7 +334,7 @@ async fn analyze_uploaded_audio(state: AppState, fields: Fields, upload: Upload,
             }
         }
     } else {
-        local(&state, upload.clone(), stereo, gigaam_gpu)
+        local(&state, upload.clone(), stereo)
             .await
             .map_err(|error| {
                 log::warn!("Local audio transcription failed: {error}");
@@ -372,6 +385,9 @@ async fn analyze_uploaded_audio(state: AppState, fields: Fields, upload: Upload,
         attribute_speakers(&mut result.segments, &run.turns, *mode);
     }
     let mut warnings = Vec::new();
+    if result.partial {
+        warnings.push("Часть аудио не удалось расшифровать. Доступный текст сохранён.".into());
+    }
     let diarization_backend = diarization_result.as_ref().map(|(_, run)| run.device);
     // The dictionary fixes the text after recognition: GigaAM takes no prompt, so this
     // is the only place a saved term can be applied. Exact replacements only.
@@ -382,12 +398,12 @@ async fn analyze_uploaded_audio(state: AppState, fields: Fields, upload: Upload,
             segment.text = replacements.apply(&segment.text);
         }
     }
-    if gigaam_gpu && result.device == Some("cpu") {
+    if crate::asr::gpu_device().is_some() && result.device == Some("cpu") {
         warnings.push(
             "GigaAM: графический ускоритель недоступен. Распознавание выполнено на ЦП.".into(),
         );
     }
-    if diarization_gpu && diarization_backend == Some("cpu") {
+    if crate::diarization::gpu_device().is_some() && diarization_backend == Some("cpu") {
         warnings
             .push("Nemotron: графический ускоритель недоступен. Говорящие разделены на ЦП.".into());
     }
@@ -403,13 +419,6 @@ async fn analyze_uploaded_audio(state: AppState, fields: Fields, upload: Upload,
     }
     if diarization_mode.is_some() && !diarized {
         warnings.push("Не удалось разделить говорящих.".to_owned());
-    }
-    if diarization_mode == Some(DiarizationMode::CallStereo)
-        && !result.segments.iter().any(|s| s.channel == Some(1))
-    {
-        warnings.push(
-            "В системном канале нет речи: удалённых участников разделить не удалось.".to_owned(),
-        );
     }
     if is_call && stereo && participant_count > 9 {
         warnings.push(
@@ -490,11 +499,15 @@ async fn analyze_uploaded_audio(state: AppState, fields: Fields, upload: Upload,
         .join("\n");
     // Near-miss words for review. Nothing is changed here: the user decides whether a
     // short abbreviation really is the dictionary term.
-    let suggestions = crate::glossary::suggest(
-        result.segments.iter().map(|segment| segment.text.as_str()), &dictionary
-    ).into_iter()
-        .map(|(found, correct)| json!({"found": found, "suggested": correct}))
-        .collect::<Vec<_>>();
+    let segments = std::mem::take(&mut result.segments);
+    let suggestions = tokio::task::spawn_blocking(move || {
+        crate::glossary::suggest(segments.iter().map(|segment| segment.text.as_str()), &dictionary)
+            .into_iter()
+            .map(|(found, correct)| json!({"found": found, "suggested": correct}))
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(ApiError::internal)?;
     let stats = crate::stats::summary(&cues);
     let attribution = if diarized {
         if diarization_result
@@ -561,23 +574,6 @@ async fn analyze_uploaded_audio(state: AppState, fields: Fields, upload: Upload,
     }
 }
 
-/// Uploaded video detection without a separate ffprobe binary. `0:V:0`
-/// selects real video streams and excludes attached album cover art.
-fn has_video_stream(ffmpeg: &Path, path: &Path) -> bool {
-    let mut command = Command::new(ffmpeg);
-    command
-        .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i"])
-        .arg(path)
-        .args(["-map", "0:V:0", "-frames:v", "0", "-f", "null", "-"]);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
-    run_command(&mut command, Duration::from_secs(30), "ffmpeg")
-        .is_ok_and(|status| status.success())
-}
-
 fn extract_wav(
     ffmpeg: &Path,
     input: &Path,
@@ -615,6 +611,13 @@ fn extract_wav(
 /// dominates. A segment that straddles a speaker change stays explicitly
 /// unlabelled instead of inventing a role.
 fn attribute_speakers(segments: &mut [Segment], turns: &[SpeakerTurn], mode: DiarizationMode) {
+    let mut turns: Vec<_> = turns.iter().collect();
+    turns.sort_by(|a, b| a.start.total_cmp(&b.start));
+    // Prefix maxima account for overlapping turns with different end times.
+    let latest_ends: Vec<_> = turns.iter().scan(f64::NEG_INFINITY, |end, turn| {
+        *end = end.max(turn.end);
+        Some(*end)
+    }).collect();
     for segment in segments {
         if mode == DiarizationMode::CallStereo && segment.channel == Some(0) {
             segment.speaker = Some("Микрофон".to_owned());
@@ -622,7 +625,8 @@ fn attribute_speakers(segments: &mut [Segment], turns: &[SpeakerTurn], mode: Dia
         }
         let duration = (segment.end - segment.start).max(0.001);
         let mut overlaps: Vec<(usize, f64)> = Vec::new();
-        for turn in turns {
+        let first = latest_ends.partition_point(|end| *end <= segment.start);
+        for turn in turns[first..].iter().take_while(|turn| turn.start < segment.end) {
             let overlap = segment.end.min(turn.end) - segment.start.max(turn.start);
             if overlap <= 0.0 {
                 continue;
@@ -645,7 +649,7 @@ fn attribute_speakers(segments: &mut [Segment], turns: &[SpeakerTurn], mode: Dia
                     && (second == 0.0 || best >= second * 1.25 || best - second >= duration * 0.2);
                 if dominant {
                     Some(match mode {
-                        DiarizationMode::Video | DiarizationMode::CallMixed => {
+                        DiarizationMode::Mixed => {
                             format!("Участник {}", speaker + 1)
                         }
                         DiarizationMode::CallStereo => {
@@ -665,12 +669,11 @@ async fn local(
     state: &AppState,
     upload: Arc<Upload>,
     stereo: bool,
-    use_gpu: bool,
 ) -> Result<Transcript, String> {
     let asr = state.asr.clone();
     let engine = asr.engine().to_string();
     let transcription =
-        tokio::task::spawn_blocking(move || asr.transcribe(upload.file.path(), stereo, use_gpu))
+        tokio::task::spawn_blocking(move || asr.transcribe(upload.file.path(), stereo))
             .await
             .map_err(|e| e.to_string())??;
     Ok(Transcript {
@@ -681,6 +684,7 @@ async fn local(
         fallback: None,
         cost: None,
         device: Some(transcription.device),
+        partial: transcription.partial,
     })
 }
 
@@ -701,9 +705,9 @@ async fn cloud(
     let ffmpeg = state.ffmpeg.clone();
     let work_dir = dir.clone();
     let channels = if stereo { 2 } else { 1 };
-    let lists = tokio::task::spawn_blocking(move || -> Result<Vec<Vec<(PathBuf, f64)>>, String> {
-        let mut lists = Vec::new();
-        for channel in 0..channels {
+    type Chunks = Vec<(PathBuf, f64)>;
+    let lists = tokio::task::spawn_blocking(move || {
+        (0..channels).map(|channel| -> Result<Chunks, String> {
             let folder = work_dir.path().join(channel.to_string());
             std::fs::create_dir(&folder).map_err(|e| e.to_string())?;
             let manifest = folder.join("chunks.csv");
@@ -756,13 +760,11 @@ async fn cloud(
             if chunks.is_empty() {
                 return Err("Не удалось извлечь аудиодорожку для облачной расшифровки.".into());
             }
-            lists.push(chunks);
-        }
-        Ok(lists)
+            Ok(chunks)
+        }).collect::<Vec<_>>()
     })
     .await
-    .map_err(|e| (e.to_string(), vec![]))?
-    .map_err(|e| (e, vec![]))?;
+    .map_err(|error| (error.to_string(), vec![]))?;
     let alternative = if model == settings::WHISPER_MODELS[0] {
         settings::WHISPER_MODELS[1]
     } else {
@@ -771,25 +773,31 @@ async fn cloud(
     let mut model_state = CloudModelState::new(model, alternative);
     let mut segments: Vec<(Segment, bool)> = Vec::new();
     let mut cost = 0.0;
-    for (channel, chunks) in lists.into_iter().enumerate() {
-        for (path, offset) in chunks {
-            let bytes = tokio::fs::read(path)
-                .await
-                .map_err(|e| (e.to_string(), model_state.models.clone()))?;
-            let payload = cloud_with_fallback(
-                &state.client,
-                TRANSCRIPTIONS_URL,
-                key,
-                &bytes,
-                &mut model_state,
-            )
-            .await
-            .map_err(|e| (e, model_state.models.clone()))?;
-            cost += payload["usage"]["cost"].as_f64().unwrap_or(0.0);
-            segments.extend(parse_segments(&payload, offset, stereo.then_some(channel)));
+    let mut channel_error = None;
+    for (channel, list) in lists.into_iter().enumerate() {
+        let result = async {
+            for (path, offset) in list? {
+                let bytes = tokio::fs::read(path).await.map_err(|error| error.to_string())?;
+                let payload = cloud_with_fallback(
+                    &state.client, TRANSCRIPTIONS_URL, key, &bytes, &mut model_state,
+                ).await?;
+                cost += payload["usage"]["cost"].as_f64().unwrap_or(0.0);
+                segments.extend(parse_segments(&payload, offset, stereo.then_some(channel)));
+            }
+            Ok::<_, String>(())
+        }.await;
+        if let Err(error) = result {
+            log::warn!("Cloud transcription channel {channel} was incomplete: {error}");
+            channel_error = Some(error);
         }
     }
     let segments = filter_whisper(segments);
+    let partial = channel_error.is_some();
+    if segments.is_empty() {
+        if let Some(error) = channel_error {
+            return Err((error, model_state.models));
+        }
+    }
     Ok(Transcript {
         segments,
         engine: model_state.active,
@@ -798,6 +806,7 @@ async fn cloud(
         fallback: model_state.fallback,
         cost: Some(cost),
         device: None,
+        partial,
     })
 }
 
@@ -895,7 +904,12 @@ async fn cloud_chunk(
     model: &str,
     bytes: &[u8],
 ) -> Result<Value, String> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
     for attempt in 0..4 {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err("Истекло время ожидания облачной расшифровки.".into());
+        }
         let mut delay = [2.0_f64, 5.0, 10.0][attempt.min(2)];
         let part = reqwest::multipart::Part::bytes(bytes.to_vec())
             .file_name("audio.mp3")
@@ -909,6 +923,7 @@ async fn cloud_chunk(
             .text("timestamp_granularities[]", "segment");
         match client
             .post(url)
+            .timeout(remaining.min(Duration::from_secs(150)))
             .bearer_auth(key)
             .multipart(form)
             .send()
@@ -943,7 +958,7 @@ async fn cloud_chunk(
             }
             Err(_) => (),
         }
-        tokio::time::sleep(Duration::from_secs_f64(delay)).await;
+        tokio::time::sleep_until(deadline.min(tokio::time::Instant::now() + Duration::from_secs_f64(delay))).await;
     }
     Err("Облачная расшифровка недоступна.".into())
 }
@@ -969,7 +984,6 @@ fn filter_whisper(mut segments: Vec<(Segment, bool)>) -> Vec<Segment> {
         "продолжение следует",
         "продолжение в следующей серии",
         "спасибо за просмотр",
-        "спасибо за внимание",
         "подписывайтесь на канал",
         "не забудьте подписаться",
         "ставьте лайки и подписывайтесь",
@@ -992,7 +1006,7 @@ fn filter_whisper(mut segments: Vec<(Segment, bool)>) -> Vec<Segment> {
             if text.is_empty() || HARD.contains(&text.as_str()) {
                 return None;
             }
-            if AMBIGUOUS.contains(&text.as_str()) {
+            if segment.channel.is_some() && AMBIGUOUS.contains(&text.as_str()) {
                 let repeated = segments
                     .iter()
                     .filter(|(other, _)| {
@@ -1036,33 +1050,33 @@ fn similarity(a: &str, b: &str) -> f64 {
 }
 
 fn deduplicate(segments: Vec<Segment>) -> Vec<Segment> {
-    let mut kept: Vec<Segment> = Vec::new();
+    let mut kept: Vec<(Segment, String)> = Vec::new();
     for segment in segments {
         let normalized = normalize(&segment.text);
         let duplicate =
             if normalized.chars().count() >= 12 && normalized.split_whitespace().count() >= 2 {
                 (kept.len().saturating_sub(6)..kept.len()).find(|&index| {
-                    let other = &kept[index];
+                    let (other, other_normalized) = &kept[index];
                     other.channel != segment.channel
                         && segment.start <= other.end + 2.0
                         && other.start <= segment.end + 2.0
-                        && similarity(&normalized, &normalize(&other.text)) >= 0.82
+                        && similarity(&normalized, other_normalized) >= 0.82
                 })
             } else {
                 None
             };
         match duplicate {
-            Some(index) if segment.channel == Some(1) => kept[index] = segment,
+            Some(index) if segment.channel == Some(1) => kept[index] = (segment, normalized),
             Some(_) => (),
-            None => kept.push(segment),
+            None => kept.push((segment, normalized)),
         }
     }
-    kept.sort_by(|a, b| {
+    kept.sort_by(|(a, _), (b, _)| {
         a.start
             .total_cmp(&b.start)
             .then_with(|| a.end.total_cmp(&b.end))
     });
-    kept
+    kept.into_iter().map(|(segment, _)| segment).collect()
 }
 
 #[cfg(test)]
@@ -1090,6 +1104,28 @@ mod tests {
             }, .. }),
         ));
     }
+    #[test]
+    fn unread_results_do_not_block_new_audio_jobs() {
+        let jobs = AudioJobs::default();
+        let running = jobs.start().unwrap();
+        let mut finished = Vec::new();
+        for _ in 0..7 {
+            let id = jobs.start().unwrap();
+            jobs.finish(&id, Ok((StatusCode::OK, json!({}))));
+            finished.push(id);
+        }
+        let _ = jobs.response(&finished[3]).unwrap();
+        jobs.start().unwrap();
+        let cache = jobs.0.lock().unwrap();
+        assert_eq!(cache.len(), 8);
+        assert!(cache.contains_key(&running));
+        assert!(!cache.contains_key(&finished[3]));
+        drop(cache);
+        jobs.finish(&running, Ok((StatusCode::OK, json!({}))));
+        jobs.start().unwrap();
+        assert!(!jobs.0.lock().unwrap().contains_key(&finished[0]));
+    }
+
     fn segment(text: &str, channel: Option<usize>, start: f64, end: f64) -> Segment {
         Segment {
             start,
@@ -1114,6 +1150,16 @@ mod tests {
             kept.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(),
             vec!["Как дела?", "Да"]
         );
+    }
+    #[test]
+    fn whisper_filter_preserves_repeated_mono_replies_and_signoff() {
+        let items = vec![
+            (segment("Да", None, 1.0, 1.3), false),
+            (segment("Да", None, 5.0, 5.3), false),
+            (segment("Да", None, 9.0, 9.3), false),
+            (segment("Спасибо за внимание!", None, 10.0, 11.0), false),
+        ];
+        assert_eq!(filter_whisper(items).len(), 4);
     }
     #[test]
     fn stereo_echo_prefers_system_audio_and_keeps_distinct_speech() {
@@ -1157,7 +1203,7 @@ mod tests {
                 speaker: 1,
             },
         ];
-        attribute_speakers(&mut segments, &turns, DiarizationMode::Video);
+        attribute_speakers(&mut segments, &turns, DiarizationMode::Mixed);
         assert_eq!(segments[0].speaker.as_deref(), Some("Участник 1"));
         assert_eq!(segments[1].speaker.as_deref(), Some("Участник 2"));
         assert_eq!(segments[2].speaker.as_deref(), Some("Участник 1"));

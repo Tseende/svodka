@@ -1,9 +1,14 @@
 // ===== files — функции 1008–1103, 1103–1125, 1249 (строки исходника) =====
 function handleFileSelect(event) {
-    showSelectedFile(event.target.files[0]);
+    const file = event.target.files[0];
+    event.target.value = '';
+    if (!file) return;
+    hideError();
+    showSelectedFile(file);
 }
 
 function showSelectedFile(file) {
+    selectedUploadFile = file;
     if (file) {
         fileInfo.textContent = `Выбран: ${file.name} (${formatBytes(file.size)})`;
         setInputMode('upload');
@@ -15,14 +20,12 @@ function showSelectedFile(file) {
 
 function initFileDropZone() {
     const dropZone = document.getElementById('fileDropZone');
-    const dropTarget = document.querySelector('.file-picker');
     if (!dropZone) {
         return;
     }
 
     const setDragState = (active) => {
         dropZone.classList.toggle('is-dragover', active);
-        dropTarget?.classList.toggle('is-dragover', active);
     };
 
     const hasFiles = (event) => Array.from(event.dataTransfer?.types || []).includes('Files');
@@ -61,10 +64,6 @@ function initFileDropZone() {
             return;
         }
 
-        // Assigning a DataTransfer list is the only way to set an <input type="file"> value.
-        const transfer = new DataTransfer();
-        transfer.items.add(file);
-        audioInput.files = transfer.files;
         hideError();
         showSelectedFile(file);
     });

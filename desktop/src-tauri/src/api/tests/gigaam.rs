@@ -119,7 +119,7 @@ struct Span {
 }
 
 #[test]
-fn offline_video_transcription_over_http() {
+fn offline_media_transcription_over_http() {
     runtime(async {
         let data = tempfile::tempdir().unwrap();
         if let Some(source) = std::env::var_os("OPENSPEEK_TEST_MODEL_CACHE") {
@@ -187,6 +187,10 @@ fn offline_video_transcription_over_http() {
                         .text("transcribe_only", "true")
                         .text("transcription_mode", "local")
                         .text(
+                            "source_kind",
+                            if stereo { "call_recording" } else { "" },
+                        )
+                        .text(
                             "speaker_layout",
                             if stereo {
                                 "rm_left_employee_right"
@@ -208,35 +212,29 @@ fn offline_video_transcription_over_http() {
             );
             assert_eq!(body["metadata"]["transcription_used_mode"], "local");
             let metadata = &body["metadata"];
-            assert_eq!(metadata["gigaam_backend"], "cpu");
+            assert!(metadata["gigaam_backend"] == "cpu" || metadata["gigaam_backend"].as_str().is_some_and(|v| Some(v) == crate::asr::gpu_device()));
             let diarization_status = metadata["diarization_status"].as_str().unwrap();
             let warnings = body["warnings"].as_array().unwrap();
             let diarized = diarization_status == "applied";
-            let expected_attribution = if fixture.file.ends_with(".mp4") {
-                if diarized {
-                    assert_eq!(metadata["diarization_backend"], "cpu");
-                    "diarization"
-                } else {
-                    assert!(matches!(diarization_status, "empty" | "failed"), "{body}");
-                    assert!(warnings
-                        .iter()
-                        .any(|warning| warning == "Не удалось разделить говорящих."));
-                    "mixed"
-                }
-            } else {
+            let expected_attribution = if stereo {
                 assert_eq!(diarization_status, "disabled", "{}", fixture.file);
-                if stereo {
-                    "channel_based"
-                } else {
-                    "mixed"
-                }
+                "channel_based"
+            } else if diarized {
+                assert!(metadata["diarization_backend"] == "cpu" || metadata["diarization_backend"].as_str().is_some_and(|v| Some(v) == crate::diarization::gpu_device()));
+                "diarization"
+            } else {
+                assert!(matches!(diarization_status, "empty" | "failed"), "{body}");
+                assert!(warnings
+                    .iter()
+                    .any(|warning| warning == "Не удалось разделить говорящих."));
+                "mixed"
             };
             assert_eq!(metadata["speaker_attribution"], expected_attribution);
             let transcript = body["transcription"].as_str().unwrap();
             assert!(!transcript.trim().is_empty());
 
             let asr = asr.clone();
-            let rust = tokio::task::spawn_blocking(move || asr.transcribe(&path, stereo, false))
+            let rust = tokio::task::spawn_blocking(move || asr.transcribe(&path, stereo))
                 .await
                 .unwrap()
                 .unwrap()
@@ -331,7 +329,7 @@ fn offline_video_transcription_over_http() {
             let status = response.status();
             let body: Value = response.json().await.unwrap();
             if status == 202 {
-                assert!(matches!(body["progress"]["phase"].as_str(), Some("preparing" | "transcribing" | "formatting")));
+                assert!(matches!(body["progress"]["phase"].as_str(), Some("preparing" | "transcribing" | "waiting_for_speakers" | "formatting")));
                 assert!(Instant::now() < deadline);
                 tokio::time::sleep(Duration::from_millis(50)).await;
             } else {
@@ -340,7 +338,10 @@ fn offline_video_transcription_over_http() {
             }
         };
         assert_eq!(corrected["progress"]["phase"], "formatting");
-        assert!(corrected["progress"]["speakers"].is_null());
+        assert!(matches!(
+            corrected["progress"]["speakers"].as_str(),
+            Some("done" | "error")
+        ));
         assert!(corrected["transcription"].as_str().unwrap().contains("дверной"));
         assert!(corrected["transcription"].as_str().unwrap().contains("Wi‑Fi"));
         assert!(corrected["segments"][0]["text"].as_str().unwrap().contains("Wi‑Fi"));
@@ -446,6 +447,9 @@ fn rendered_channel(transcript: &str, channel: Option<usize>, diarized: bool) ->
             if let Some(index) = channel {
                 return speech.strip_prefix(["Микрофон: ", "Системный звук: "][index]);
             }
+            if let Some(text) = speech.strip_prefix("Говорящий не определён: ") {
+                return Some(text);
+            }
             Some(
                 speech
                     .strip_prefix("Участник ")
@@ -511,20 +515,6 @@ fn video_upload_runs_local_diarization_over_http() {
         let (client, url) = serve_router(app_router(state)).await;
         prepare(&client, &url).await;
         prepare_diarization(&client, &url).await;
-        let unavailable =
-            crate::asr::gpu_device().is_none() && crate::diarization::gpu_device().is_none();
-        if unavailable {
-            client
-                .put(format!("{url}/api/settings"))
-                .bearer_auth("test-token")
-                .json(&json!({"gigaam_device":"gpu","diarization_device":"gpu"}))
-                .send()
-                .await
-                .unwrap()
-                .error_for_status()
-                .unwrap();
-        }
-
         let bytes = std::fs::read(&video).unwrap();
         let response = client
             .post(format!("{url}/api/analyze_audio"))
@@ -546,21 +536,8 @@ fn video_upload_runs_local_diarization_over_http() {
         assert_eq!(status, 200, "{body}");
         assert_eq!(body["metadata"]["diarization_status"], "applied");
         assert_eq!(body["metadata"]["speaker_attribution"], "diarization");
-        assert_eq!(body["metadata"]["gigaam_backend"], "cpu");
-        assert_eq!(body["metadata"]["diarization_backend"], "cpu");
-        if unavailable {
-            let warnings = body["warnings"].as_array().unwrap();
-            for name in ["GigaAM:", "Nemotron:"] {
-                assert!(
-                    warnings
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .any(|warning| warning.starts_with(name)
-                            && warning.contains("графический ускоритель недоступен")),
-                    "{body}"
-                );
-            }
-        }
+        assert!(body["metadata"]["gigaam_backend"] == "cpu" || body["metadata"]["gigaam_backend"].as_str().is_some_and(|v| Some(v) == crate::asr::gpu_device()));
+        assert!(body["metadata"]["diarization_backend"] == "cpu" || body["metadata"]["diarization_backend"].as_str().is_some_and(|v| Some(v) == crate::diarization::gpu_device()));
         assert_eq!(
             body["metadata"]["diarization_model"],
             "nemotron-3-diarization-q8_0"

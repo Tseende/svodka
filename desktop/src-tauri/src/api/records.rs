@@ -70,6 +70,9 @@ async fn save(State(state): State<AppState>, form: Multipart) -> ApiResult<Json<
     if fields.values().map(String::len).sum::<usize>() > MAX_FIELD {
         return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE, "Данные формы слишком велики.".into()));
     }
+    if transcript_id.is_some() && encoded.is_some() {
+        return Err(ApiError::invalid("При добавлении отчёта используются сохранённые таймкоды."));
+    }
     let segments = encoded.as_deref().and_then(|encoded| {
         if encoded.len() > MAX_FIELD {
             return None;
@@ -86,6 +89,17 @@ async fn save(State(state): State<AppState>, form: Multipart) -> ApiResult<Json<
         if !fields.contains_key(field) {
             return Err(ApiError::invalid(format!("Required: {field}")));
         }
+    }
+    let analysis_type = fields["analysis_type"].as_str();
+    if !matches!(analysis_type, "Arbitrary" | "OneOnOne" | "TranscriptCleanup")
+        && !analysis_type.strip_prefix("Custom-")
+            .and_then(|id| id.parse::<i64>().ok())
+            .is_some_and(|id| id > 0)
+    {
+        return Err(ApiError::invalid("Некорректный тип отчёта."));
+    }
+    if !matches!(fields["length_mode"].as_str(), "Bullet" | "Short" | "Medium" | "Long" | "Standard") {
+        return Err(ApiError::invalid("Некорректный объём отчёта."));
     }
     let report_empty = fields["analysis_result"].trim().is_empty();
     if report_empty {
@@ -188,7 +202,15 @@ async fn conversation_stats(
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Value>> {
-    let cues = state.database(move |db| db.get_segments(id)).await?;
+    let cues = state
+        .database(move |db| {
+            if db.get_analysis(id)?.is_none() {
+                return Ok(None);
+            }
+            db.get_segments(id).map(Some)
+        })
+        .await?
+        .ok_or_else(|| ApiError::not_found("Запись не найдена."))?;
     Ok(Json(json!({"status":"success","stats":crate::stats::summary(&cues)})))
 }
 
@@ -273,8 +295,11 @@ async fn save_template(
     body: Template,
 ) -> ApiResult<Json<Value>> {
     let name = body.name.trim().to_owned();
-    let prompt = body.prompt.trim().to_owned();
-    if !(1..=80).contains(&name.chars().count()) || !(1..=12000).contains(&prompt.chars().count()) {
+    let prompt = body.prompt;
+    if !(1..=80).contains(&name.chars().count())
+        || prompt.trim().is_empty()
+        || prompt.chars().count() > 12000
+    {
         return Err(ApiError::invalid(
             "Проверьте название и инструкции шаблона.",
         ));

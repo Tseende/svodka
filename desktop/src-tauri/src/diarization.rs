@@ -73,11 +73,17 @@ impl DiarizationService {
     }
 
     pub fn status(&self) -> Value {
-        self.status.lock().unwrap().clone()
+        self.status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     fn set_status(&self, status: Value) {
-        *self.status.lock().unwrap() = status;
+        *self
+            .status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = status;
     }
 
     /// Download and verify the GGUF weights once. Safe to call from several
@@ -183,14 +189,13 @@ impl DiarizationService {
     /// Run the native CLI and return validated RTTM intervals. Only one
     /// diarization process runs at a time; the timeout is derived from the
     /// WAV duration so a hung process cannot block the app forever.
-    pub fn diarize(&self, wav: &Path, use_gpu: bool) -> Result<Diarization, String> {
+    pub fn diarize(&self, wav: &Path) -> Result<Diarization, String> {
         let _run = self.run_lock.lock().map_err(|e| e.to_string())?;
         self.prepare()?;
         if !wav.is_file() {
             return Err("Не удалось подготовить аудио для диаризации.".into());
         }
-        let accelerator = use_gpu.then(gpu_device).flatten();
-        self.run_with_fallback(wav, accelerator, timeout_for(wav))
+        self.run_with_fallback(wav, gpu_device(), timeout_for(wav))
     }
 
     fn run_with_fallback(
@@ -274,11 +279,15 @@ impl DiarizationService {
                 Ok(None) if Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(100))
                 }
-                _ => {
+                result => {
                     let _ = child.kill();
                     let _ = child.wait();
                     if let Some(handle) = stderr {
                         let _ = handle.join();
+                    }
+                    if let Err(error) = result {
+                        log::warn!("Could not wait for diarization: {error}");
+                        return Err(PROCESS_ERROR.into());
                     }
                     return Err("Диаризация не завершилась за отведённое время.".into());
                 }
@@ -302,11 +311,7 @@ impl DiarizationService {
             });
         }
         let content = fs::read_to_string(&rttm).map_err(|_| PROCESS_ERROR.to_string())?;
-        let turns = parse_rttm(&content);
-        if turns.is_empty() {
-            return Err("Диаризация не нашла говорящих.".into());
-        }
-        Ok(turns)
+        Ok(parse_rttm(&content))
     }
 }
 
@@ -428,7 +433,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn gpu_diarization_is_opt_in_and_retries_failed_or_hung_workers_on_cpu() {
+    fn gpu_diarization_retries_failed_or_hung_workers_on_cpu() {
         let dir = tempfile::tempdir().unwrap();
         let cpu = dir.path().join("nemo/bin/nemo-speech");
         let gpu = dir.path().join("nemo/gpu/bin/nemo-speech");
@@ -482,7 +487,7 @@ mod tests {
         fs::create_dir_all(&directory).unwrap();
         fs::copy(model, directory.join(MODEL_FILE)).unwrap();
         let service = DiarizationService::new(data.path().to_path_buf(), binary);
-        let turns = service.diarize(Path::new(&wav), false).unwrap().turns;
+        let turns = service.diarize(Path::new(&wav)).unwrap().turns;
         assert!(turns.len() >= 3, "expected at least three turns");
         let speakers: std::collections::HashSet<_> =
             turns.iter().map(|turn| turn.speaker).collect();

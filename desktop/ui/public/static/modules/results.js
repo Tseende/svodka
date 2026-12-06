@@ -87,7 +87,8 @@ async function saveAnalysis(result, transcriptId = null) {
     try {
         const response = await fetch(`${API_BASE_URL}/api/save_analysis`, {
             method: 'POST',
-            body: formData
+            body: formData,
+            signal: requestTimeoutSignal(30_000),
         });
         if (response.ok) {
             const data = await response.json();
@@ -105,6 +106,7 @@ let historyQuery = '';
 let historyOffset = 0;
 let historyLoadToken = 0;
 let historyDetailToken = 0;
+let historyDetailRequestId = null;
 
 async function loadHistory({ append = false } = {}) {
     const historyList = document.getElementById('historyList');
@@ -258,7 +260,7 @@ async function openTranscriptHit(hit) {
     if (navigation !== transcriptNavigationToken || detail !== historyDetailToken
         || currentAnalysisId !== hit.analysis_id || !currentTranscription) return;
     if (!feedVariantEls.transcription?.isConnected) feedShowTranscription();
-    const text = document.getElementById('feedTranscriptText');
+    const text = feedVariantEls.transcription?.querySelector('.transcription-text');
     if (!text) return;
     if (segments?.length) feedShowTimedTranscript(text, segments);
     if (text.classList.contains('is-collapsed')) text.closest('.transcription-wrap')?.querySelector('.msg-more')?.click();
@@ -483,6 +485,7 @@ function startResultRename() {
 async function loadAnalysisDetail(analysisId) {
     if (!canSwitchTranscript()) return;
     const token = ++historyDetailToken;
+    historyDetailRequestId = analysisId;
     if (analysisId === currentAnalysisId) {
         resultsSection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         return true;
@@ -506,7 +509,7 @@ async function loadAnalysisDetail(analysisId) {
             );
             if (savedType) {
                 analysisType.value = savedType.value;
-                syncCustomSelect(document.querySelector('[data-select-target="analysisType"]'));
+                syncCustomSelect(analysisType);
             }
             resetVariants();
             renderAnalysisMetadata(data.analysis);
@@ -564,6 +567,7 @@ async function deleteAnalysis(analysisId) {
             method: 'DELETE'
         });
         if (response.ok) {
+            if (analysisId === historyDetailRequestId) historyDetailToken += 1;
             if (analysisId === currentAnalysisId) {
                 currentAnalysisId = null;
                 currentAnalysisTitle = null;
@@ -572,8 +576,11 @@ async function deleteAnalysis(analysisId) {
                 updateChatVisibility();
             }
             loadHistory();
+        } else {
+            showError('Не удалось удалить анализ из истории.');
         }
     } catch (error) {
         console.error('Error deleting analysis:', error);
+        showError('Не удалось удалить анализ из истории.');
     }
 }

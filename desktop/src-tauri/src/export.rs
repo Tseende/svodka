@@ -246,50 +246,85 @@ pub async fn export_transcription(
             return Err("В расшифровке некорректные таймкоды.".into());
         }
         let content = format.render(&title, &transcript, &cues)?;
-        let stem: String = title
-            .chars()
-            .map(|ch| {
-                if ch.is_alphanumeric() || matches!(ch, '-' | '_') {
-                    ch
-                } else {
-                    '-'
-                }
-            })
-            .take(60)
-            .collect();
-        let suffix = DATE
-            .find(&date)
-            .map(|date| format!("-{}", date.as_str()))
-            .unwrap_or_default();
-        let name = format!(
-            "svodka-{}{suffix}.{}",
-            stem.trim_matches('-'),
-            format.extension()
-        );
-        let Some(path) = app
-            .dialog()
-            .file()
-            .set_title("Сохранить расшифровку")
-            .set_file_name(name)
-            .add_filter(format.extension().to_uppercase(), &[format.extension()])
-            .blocking_save_file()
-        else {
-            return Ok(false);
-        };
-        let destination = path.into_path().map_err(|error| error.to_string())?;
-        let directory = destination
-            .parent()
-            .ok_or("Не удалось определить папку сохранения.")?;
-        let mut file =
-            tempfile::NamedTempFile::new_in(directory).map_err(|error| error.to_string())?;
-        file.write_all(content.as_bytes())
-            .map_err(|error| error.to_string())?;
-        file.persist(destination)
-            .map_err(|error| error.error.to_string())?;
-        Ok(true)
+        save_export(
+            &app,
+            &title,
+            &date,
+            format,
+            &content,
+            "Сохранить расшифровку",
+        )
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn export_report(
+    app: AppHandle,
+    title: String,
+    format: Format,
+    content: String,
+) -> Result<bool, String> {
+    if !matches!(format, Format::Md | Format::Txt) || content.trim().is_empty() {
+        return Err("Для отчёта доступен непустой текст в формате MD или TXT.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let content = format!("{}\n", content.trim_end());
+        save_export(&app, &title, "", format, &content, "Сохранить отчёт")
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+fn save_export(
+    app: &AppHandle,
+    title: &str,
+    date: &str,
+    format: Format,
+    content: &str,
+    dialog_title: &str,
+) -> Result<bool, String> {
+    let stem: String = title
+        .chars()
+        .map(|ch| {
+            if ch.is_alphanumeric() || matches!(ch, '-' | '_') {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .take(60)
+        .collect();
+    let suffix = DATE
+        .find(date)
+        .map(|date| format!("-{}", date.as_str()))
+        .unwrap_or_default();
+    let name = format!(
+        "svodka-{}{suffix}.{}",
+        stem.trim_matches('-'),
+        format.extension()
+    );
+    let Some(path) = app
+        .dialog()
+        .file()
+        .set_title(dialog_title)
+        .set_file_name(name)
+        .add_filter(format.extension().to_uppercase(), &[format.extension()])
+        .blocking_save_file()
+    else {
+        return Ok(false);
+    };
+    let destination = path.into_path().map_err(|error| error.to_string())?;
+    let directory = destination
+        .parent()
+        .ok_or("Не удалось определить папку сохранения.")?;
+    let mut file = tempfile::NamedTempFile::new_in(directory).map_err(|error| error.to_string())?;
+    file.write_all(content.as_bytes())
+        .map_err(|error| error.to_string())?;
+    file.persist(destination)
+        .map_err(|error| error.error.to_string())?;
+    Ok(true)
 }
 
 #[cfg(test)]

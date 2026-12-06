@@ -55,7 +55,14 @@ pub struct Segment {
     pub speaker: Option<String>,
 }
 
+#[derive(Serialize, Deserialize)]
+struct Recognition {
+    segments: Vec<Segment>,
+    partial: bool,
+}
+
 pub struct Transcription {
+    pub partial: bool,
     pub segments: Vec<Segment>,
     pub device: &'static str,
 }
@@ -93,10 +100,16 @@ impl AsrService {
         "gigaam-v4-e2e-ctc-int8"
     }
     pub fn status(&self) -> Value {
-        self.status.lock().unwrap().clone()
+        self.status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
     fn set_status(&self, status: Value) {
-        *self.status.lock().unwrap() = status;
+        *self
+            .status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = status;
     }
     pub fn prepare(&self) -> Result<(), String> {
         let mut prepared = self.prepare_lock.lock().map_err(|e| e.to_string())?;
@@ -182,16 +195,19 @@ impl AsrService {
         &self,
         path: &Path,
         is_stereo: bool,
-        use_gpu: bool,
     ) -> Result<Transcription, String> {
         self.prepare()?;
         let mut guard = self.recognizer.lock().map_err(|e| e.to_string())?;
         let runtime = self.runtime_path();
-        if let Some(device) = use_gpu.then(gpu_device).flatten() {
+        if let Some(device) = gpu_device() {
             // Release the cached CPU sessions before starting the GPU worker on shared memory.
             *guard = None;
             match self.recognize_on_gpu(path, is_stereo, &runtime) {
-                Ok(segments) => return Ok(Transcription { segments, device }),
+                Ok(result) => return Ok(Transcription {
+                    segments: result.segments,
+                    partial: result.partial,
+                    device,
+                }),
                 Err(error) => log::warn!("GigaAM {device} failed; retrying on CPU: {error}"),
             }
         }
@@ -199,10 +215,11 @@ impl AsrService {
             init_runtime(&runtime)?;
             *guard = Some(Recognizer::new(&self.directory, "cpu", &runtime)?);
         }
-        let segments =
+        let result =
             Self::recognize_file(&self.ffmpeg, path, is_stereo, guard.as_mut().unwrap())?;
         Ok(Transcription {
-            segments,
+            segments: result.segments,
+            partial: result.partial,
             device: "cpu",
         })
     }
@@ -231,7 +248,7 @@ impl AsrService {
         path: &Path,
         is_stereo: bool,
         runtime: &Path,
-    ) -> Result<Vec<Segment>, String> {
+    ) -> Result<Recognition, String> {
         let dir = tempfile::tempdir().map_err(|error| error.to_string())?;
         let output = dir.path().join("segments.json");
         let mut command = Command::new(std::env::current_exe().map_err(|error| error.to_string())?);
@@ -256,88 +273,132 @@ impl AsrService {
         path: &Path,
         is_stereo: bool,
         recognizer: &mut Recognizer,
-    ) -> Result<Vec<Segment>, String> {
+    ) -> Result<Recognition, String> {
         let mut segments = Vec::new();
+        let mut channel_error = None;
         for channel in if is_stereo {
             vec![Some(0), Some(1)]
         } else {
             vec![None]
         } {
-            let mut command = Command::new(ffmpeg);
-            command
-                .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i"])
-                .arg(path)
-                .args(["-map", "0:a:0", "-vn"]);
-            if let Some(c) = channel {
-                command.args(["-af", &format!("pan=mono|c0=c{c}")]);
-            } else {
-                command.args(["-ac", "1"]);
-            }
-            command
-                .args(["-ar", "16000", "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1"])
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null());
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                command.creation_flags(0x08000000);
-            }
-            let mut child = command
-                .spawn()
-                .map_err(|_| "Не найден FFmpeg для локальной расшифровки.".to_string())?;
-            let mut stdout = child
-                .stdout
-                .take()
-                .ok_or("Не удалось прочитать аудио для локальной расшифровки.")?;
             let result = (|| -> Result<(), String> {
-                let mut offset = 0usize;
-                let mut bytes = vec![0u8; BLOCK * 2];
-                loop {
-                    let mut used = 0;
-                    while used < bytes.len() {
-                        let n = stdout.read(&mut bytes[used..]).map_err(|e| e.to_string())?;
-                        if n == 0 {
+                let mut command = Command::new(ffmpeg);
+                command
+                    .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i"])
+                    .arg(path)
+                    .args(["-map", "0:a:0", "-vn"]);
+                if let Some(c) = channel {
+                    command.args(["-af", &format!("pan=mono|c0=c{c}")]);
+                } else {
+                    command.args(["-ac", "1"]);
+                }
+                command
+                    .args(["-ar", "16000", "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1"])
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null());
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    command.creation_flags(0x08000000);
+                }
+                let mut child = command
+                    .spawn()
+                    .map_err(|_| "Не найден FFmpeg для локальной расшифровки.".to_string())?;
+                let mut stdout = child
+                    .stdout
+                    .take()
+                    .ok_or("Не удалось прочитать аудио для локальной расшифровки.")?;
+                let (cancel, cancelled) = std::sync::mpsc::channel();
+                let watchdog = std::thread::spawn(move || {
+                    let deadline = std::time::Instant::now() + Duration::from_secs(1800);
+                    loop {
+                        match child.try_wait() {
+                            Ok(Some(status)) => return Ok(status),
+                            Err(error) => {
+                                let _ = child.kill();
+                                let _ = child.wait();
+                                return Err(error.to_string());
+                            }
+                            Ok(None) => {}
+                        }
+                        let remaining =
+                            deadline.saturating_duration_since(std::time::Instant::now());
+                        if remaining.is_zero() {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            return Err("Истекло время локальной расшифровки аудио.".into());
+                        }
+                        if !matches!(
+                            cancelled.recv_timeout(remaining.min(Duration::from_millis(100))),
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                        ) {
+                            let _ = child.kill();
+                            return child.wait().map_err(|error| error.to_string());
+                        }
+                    }
+                });
+                let result = (|| -> Result<(), String> {
+                    let mut offset = 0usize;
+                    let mut bytes = vec![0u8; BLOCK * 2];
+                    loop {
+                        let mut used = 0;
+                        while used < bytes.len() {
+                            let n = stdout.read(&mut bytes[used..]).map_err(|e| e.to_string())?;
+                            if n == 0 {
+                                break;
+                            }
+                            used += n;
+                        }
+                        if used == 0 {
                             break;
                         }
-                        used += n;
-                    }
-                    if used == 0 {
-                        break;
-                    }
-                    let samples: Vec<f32> = bytes[..used]
-                        .as_chunks::<2>()
-                        .0
-                        .iter()
-                        .map(|p| i16::from_le_bytes(*p) as f32 / 32768.0)
-                        .collect();
-                    if samples.len() >= 512 && samples.iter().any(|&v| v != 0.0) {
-                        for (start, end, text) in recognizer.recognize(&samples)? {
-                            if !text.is_empty() {
-                                segments.push(Segment {
-                                    start: (offset + start) as f64 / RATE as f64,
-                                    end: (offset + end) as f64 / RATE as f64,
-                                    text,
-                                    channel,
-                                    speaker: None,
-                                });
+                        let samples: Vec<f32> = bytes[..used]
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
+                            .map(|p| i16::from_le_bytes(*p) as f32 / 32768.0)
+                            .collect();
+                        if samples.len() >= 512 && samples.iter().any(|&v| v != 0.0) {
+                            for (start, end, text) in recognizer.recognize(&samples)? {
+                                if !text.is_empty() {
+                                    segments.push(Segment {
+                                        start: (offset + start) as f64 / RATE as f64,
+                                        end: (offset + end) as f64 / RATE as f64,
+                                        text,
+                                        channel,
+                                        speaker: None,
+                                    });
+                                }
                             }
                         }
+                        offset += samples.len();
                     }
-                    offset += samples.len();
+                    Ok(())
+                })();
+                drop(stdout);
+                if result.is_err() {
+                    let _ = cancel.send(());
+                }
+                let status = watchdog
+                    .join()
+                    .map_err(|_| "Не удалось дождаться FFmpeg.")??;
+                result?;
+                if !status.success() {
+                    return Err("Не удалось прочитать аудио для локальной расшифровки.".into());
                 }
                 Ok(())
             })();
-            drop(stdout);
-            if result.is_err() {
-                let _ = child.kill();
-            }
-            let status = child.wait().map_err(|e| e.to_string())?;
-            result?;
-            if !status.success() {
-                return Err("Не удалось прочитать аудио для локальной расшифровки.".into());
+            if let Err(error) = result {
+                log::warn!("Local transcription channel {channel:?} was incomplete: {error}");
+                channel_error = Some(error);
             }
         }
-        Ok(segments)
+        if segments.is_empty() {
+            if let Some(error) = channel_error {
+                return Err(error);
+            }
+        }
+        Ok(Recognition { segments, partial: channel_error.is_some() })
     }
 }
 
@@ -357,7 +418,7 @@ fn run_gpu_command(
     command: &mut Command,
     output: &Path,
     timeout: Duration,
-) -> Result<Vec<Segment>, String> {
+) -> Result<Recognition, String> {
     let status = crate::process::run_command(
         command,
         timeout,
@@ -674,13 +735,14 @@ mod tests {
             )
         };
         let seconds = Duration::from_secs(2);
-        let segments = run(
-            r#"printf '%s' '[{"start":0.0,"end":1.0,"text":"Проверка","channel":0,"speaker":null}]' > "$1""#,
+        let result = run(
+            r#"printf '%s' '{"partial":true,"segments":[{"start":0.0,"end":1.0,"text":"Проверка","channel":0,"speaker":null}]}' > "$1""#,
             seconds,
         )
         .unwrap();
-        assert_eq!(segments[0].text, "Проверка");
-        assert_eq!(segments[0].channel, Some(0));
+        assert!(result.partial);
+        assert_eq!(result.segments[0].text, "Проверка");
+        assert_eq!(result.segments[0].channel, Some(0));
         assert!(run("kill -KILL $$", seconds).is_err());
         assert!(run(r#"printf incomplete > "$1""#, seconds).is_err());
         let started = Instant::now();
@@ -700,7 +762,7 @@ mod tests {
         init_runtime(&runtime).unwrap();
         let mut recognizer = Recognizer::new(Path::new(&directory), "coreml", &runtime).unwrap();
         for name in ["01-mono.ogg", "02-mono.ogg", "03-mono.ogg", "04-video.mp4"] {
-            let segments = AsrService::recognize_file(
+            let result = AsrService::recognize_file(
                 &resources.join("bin/ffmpeg"),
                 &root.join("tests/fixtures/gigaam").join(name),
                 false,
@@ -708,7 +770,7 @@ mod tests {
             )
             .unwrap_or_else(|error| panic!("{name}: {error}"));
             assert!(
-                segments.iter().any(|segment| !segment.text.is_empty()),
+                result.segments.iter().any(|segment| !segment.text.is_empty()),
                 "{name}"
             );
         }

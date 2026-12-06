@@ -21,15 +21,11 @@ const MIN_RECORDING_BYTES = 2048;
 // DOM Elements
 const textInput = document.getElementById('textInput');
 const audioInput = document.getElementById('audioInput');
+let selectedUploadFile = null;
 const audioBrowseBtn = document.getElementById('audioBrowseBtn');
 const fileInfo = document.getElementById('fileInfo');
 const analysisType = document.getElementById('analysisType');
 const lengthMode = document.getElementById('lengthMode');
-const microphoneSelect = document.getElementById('microphoneSelect');
-const callParticipantCountSelect = document.getElementById('callParticipantCount');
-const callParticipantHint = document.getElementById('callParticipantHint');
-const refreshDevicesBtn = document.getElementById('refreshDevicesBtn');
-const checkAudioBtn = document.getElementById('checkAudioBtn');
 const analyzeBtn = document.getElementById('analyzeBtn');
 const transcribeOnlyBtn = document.getElementById('transcribeOnlyBtn');
 const transcriptionModeSelect = document.getElementById('transcriptionMode');
@@ -39,95 +35,77 @@ const gigaamSetupProgress = document.getElementById('gigaamSetupProgress');
 const retryGigaamSetup = document.getElementById('retryGigaamSetup');
 let gigaamPreparationInProgress = false;
 let analysisInProgress = false;
-function updateCallParticipantHint() {
-    if (!callParticipantHint) return;
-    const count = Number(callParticipantCountSelect?.value) || DEFAULT_CALL_PARTICIPANTS;
-    if (count >= MAX_CALL_PARTICIPANTS) {
-        callParticipantHint.textContent = 'Модель различает до 8 удалённых голосов: часть участников может остаться без отдельных меток.';
-    } else if (count >= 3) {
-        callParticipantHint.textContent = 'svodka локально разделит удалённые голоса через Nemotron.';
-    } else {
-        callParticipantHint.textContent = 'Разметка по каналам: микрофон и системный звук.';
+let analysisWaitController = null;
+
+function requestTimeoutSignal(milliseconds) {
+    if (typeof AbortSignal.timeout === 'function') return AbortSignal.timeout(milliseconds);
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(new Error('Истекло время ожидания ответа.')), milliseconds);
+    return controller.signal;
+}
+
+function startAnalysisWait(timeout) {
+    const controller = new AbortController();
+    const button = document.getElementById('stopWaitingBtn');
+    analysisWaitController = controller;
+    button.hidden = false;
+    const timer = setTimeout(() => controller.abort(new Error('Истекло время ожидания обработки.')), timeout);
+    return {
+        signal: controller.signal,
+        finish() {
+            clearTimeout(timer);
+            analysisWaitController = null;
+            button.hidden = true;
+        },
+    };
+}
+
+async function prepareDiarization(signal) {
+    const deadline = Date.now() + 20 * 60 * 1000;
+    try {
+        const prepared = await fetch(`${API_BASE_URL}/api/transcription/diarization/prepare`, { method: 'POST', signal });
+        if (!prepared.ok) return false;
+        for (;;) {
+            if (Date.now() > deadline) {
+                console.warn('Diarization preparation timed out');
+                return false;
+            }
+            const response = await fetch(`${API_BASE_URL}/api/transcription/diarization/status`, { signal });
+            if (!response.ok) return false;
+            const status = await response.json();
+            if (status.state === 'ready') return true;
+            if (status.state === 'error') {
+                console.warn('Diarization preparation failed:', status.message || status.state);
+                return false;
+            }
+            if (status.state === 'downloading') {
+                const downloaded = Number(status.downloaded_bytes);
+                const total = Number(status.total_bytes);
+                const percent = Number.isFinite(downloaded) && Number.isFinite(total) && total > 0
+                    ? Math.max(0, Math.min(100, Math.floor(100 * downloaded / total)))
+                    : 0;
+                feedProgressStep('prepare', `Скачиваем модель разделения говорящих · ${percent}%`);
+            } else {
+                feedProgressStep('prepare', 'Проверяем модель разделения говорящих');
+            }
+            await new Promise(resolve => setTimeout(resolve, 500));
+        }
+    } catch (error) {
+        if (signal?.aborted) throw signal.reason;
+        console.warn('Diarization preparation failed:', error);
+        return false;
     }
 }
 
-function initCallParticipantCount() {
-    if (!callParticipantCountSelect) return;
-    const saved = loadCallParticipantCount();
-    callParticipantCountSelect.value = String(saved);
-    updateCallParticipantHint();
-    callParticipantCountSelect.addEventListener('change', () => {
-        saveCallParticipantCount(callParticipantCountSelect.value);
-        updateCallParticipantHint();
-    });
-}
-
-function readCallParticipantCount() {
-    const count = Number(callParticipantCountSelect?.value);
-    return Number.isInteger(count) && count >= 2 ? count : DEFAULT_CALL_PARTICIPANTS;
-}
-
-function isLikelyVideoFile(file) {
-    if (!file) return false;
-    const type = String(file.type || '').toLowerCase();
-    if (type.startsWith('video/')) return true;
-    if (type.startsWith('audio/')) return false;
-    const extension = String(file.name || '').split('.').pop().toLowerCase();
-    return ['mp4', 'mkv', 'webm', 'mov', 'm4v', 'avi'].includes(extension);
-}
-
-let diarizationPreparePromise = null;
-async function prepareDiarization() {
-    if (diarizationPreparePromise) return diarizationPreparePromise;
-    diarizationPreparePromise = (async () => {
-        const deadline = Date.now() + 20 * 60 * 1000;
-        try {
-            const prepared = await fetch(`${API_BASE_URL}/api/transcription/diarization/prepare`, { method: 'POST' });
-            if (!prepared.ok) return false;
-            for (;;) {
-                if (Date.now() > deadline) {
-                    console.warn('Diarization preparation timed out');
-                    return false;
-                }
-                const response = await fetch(`${API_BASE_URL}/api/transcription/diarization/status`);
-                if (!response.ok) return false;
-                const status = await response.json();
-                if (status.state === 'ready') return true;
-                if (status.state === 'error') {
-                    console.warn('Diarization preparation failed:', status.message || status.state);
-                    return false;
-                }
-                if (status.state === 'downloading') {
-                    const downloaded = Number(status.downloaded_bytes);
-                    const total = Number(status.total_bytes);
-                    const percent = Number.isFinite(downloaded) && Number.isFinite(total) && total > 0
-                        ? Math.max(0, Math.min(100, Math.floor(100 * downloaded / total)))
-                        : 0;
-                    feedProgressStep('prepare', `Скачиваем модель разделения говорящих · ${percent}%`);
-                } else {
-                    feedProgressStep('prepare', 'Проверяем модель разделения говорящих');
-                }
-                await new Promise(resolve => setTimeout(resolve, 500));
-            }
-        } catch (error) {
-            console.warn('Diarization preparation failed:', error);
-            return false;
-        }
-    })().finally(() => {
-        diarizationPreparePromise = null;
-    });
-    return diarizationPreparePromise;
-}
-
-initCallParticipantCount();
-
 function renderGigaamSetup({ state, downloaded_bytes, total_bytes, message }) {
-    gigaamSetup.hidden = state === 'ready' || transcriptionModeSelect.value !== LOCAL_TRANSCRIPTION_MODE;
-    retryGigaamSetup.hidden = state !== 'error';
-    gigaamSetupProgress.hidden = state === 'error';
-    if (state === 'ready') return;
+    const visible = transcriptionModeSelect.value === LOCAL_TRANSCRIPTION_MODE
+        && (state === 'downloading' || state === 'error');
+    gigaamSetup.hidden = !visible;
+    if (!visible) return;
 
-    let text = 'Проверяем файлы модели GigaAM…';
+    retryGigaamSetup.hidden = state !== 'error';
+    gigaamSetupProgress.hidden = state !== 'downloading';
+    let text = message || 'Не удалось подготовить GigaAM.';
     if (state === 'downloading') {
         text = 'Скачиваем GigaAM для локальной расшифровки…';
         if (Number.isFinite(downloaded_bytes) && Number.isFinite(total_bytes) && total_bytes > 0) {
@@ -138,9 +116,6 @@ function renderGigaamSetup({ state, downloaded_bytes, total_bytes, message }) {
         } else {
             gigaamSetupProgress.removeAttribute('value');
         }
-    } else {
-        gigaamSetupProgress.removeAttribute('value');
-        if (state === 'error') text = message;
     }
     if (gigaamSetupMessage.textContent !== text) gigaamSetupMessage.textContent = text;
 }
@@ -198,7 +173,7 @@ let chatSending = false;
 if (chatSendBtn) chatSendBtn.addEventListener('click', sendChatMessage);
 if (chatInput) {
     chatInput.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChatMessage(); }
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendChatMessage(); }
     });
 }
 
@@ -207,7 +182,11 @@ function bindDesktopActions() {
         ['callRecordBtn', () => void toggleCallRecording()],
         ['analyzeBtn', () => void startAnalysis()],
         ['transcribeOnlyBtn', () => void startAnalysis(true)],
-        ['clearBtn', () => clearAll()],
+        ['stopWaitingBtn', () => analysisWaitController?.abort(new Error('Ожидание остановлено.'))],
+        ['clearBtn', () => {
+            if ((callRecordingId || recordedBlob || callRecordingPendingRead) && !confirm('Очистить текущий черновик и удалить запись из него?')) return;
+            clearAll();
+        }],
         ['newTranscript', () => startNewTranscript()],
         ['openSettings', () => void openSettingsWindow()],
     ];
@@ -222,22 +201,11 @@ audioInput.addEventListener('change', handleFileSelect);
 if (audioBrowseBtn) {
     audioBrowseBtn.addEventListener('click', () => audioInput.click());
 }
-if (refreshDevicesBtn) {
-    refreshDevicesBtn.addEventListener('click', () => {
-        refreshAudioDeviceLists();
-    });
-}
-if (checkAudioBtn) {
-    checkAudioBtn.addEventListener('click', () => {
-        runAudioDiagnostic().catch(error => {
-            console.error('Audio diagnostic failed:', error);
-            showError('Не удалось проверить звук: ' + error.message);
-        });
-    });
-}
-
-microphoneSelect.addEventListener('change', saveMicrophonePreference);
-
+const microphoneSelect = document.getElementById('microphoneSelect');
+microphoneSelect.addEventListener('change', () => saveMicrophonePreference(microphoneSelect));
+window.addEventListener('storage', event => {
+    if (event.key === MICROPHONE_PREFERENCE_KEY || event.key === null) syncSavedMicrophone();
+});
 initCustomSelects();
 const refreshReportTypeVisibility = initReportTypeVisibility(analysisType);
 initReportTemplatePicker(analysisType, refreshReportTypeVisibility);
@@ -273,13 +241,12 @@ function describeAnalysisInput(mode, text, file) {
         label = `Текст встречи · ${text.length.toLocaleString('ru-RU')} симв.`;
     } else if (mode === 'upload') {
         label = file?.name || 'Файл';
-        if (isTextFile(file)) label += ` · ${text.length.toLocaleString('ru-RU')} симв.`;
     } else {
         label = 'Запись звонка';
     }
     const sub = [
         getSelectLabel(analysisType, analysisType.value),
-        analysisType.value.startsWith('Custom-') ? '' : HistoryUtils.lengthLabel(lengthMode?.value),
+        analysisType.value === 'TranscriptCleanup' || analysisType.value.startsWith('Custom-') ? '' : HistoryUtils.lengthLabel(lengthMode?.value),
     ].filter(Boolean).join(' · ');
     return { label, sub };
 }
@@ -288,7 +255,7 @@ async function startAnalysis(transcribeOnly = false, mode = currentInputMode) {
     if (analysisInProgress) return;
     hideError();
 
-    let text = textInput.value.trim();
+    const text = textInput.value.trim();
 
     let valid = false;
     if (mode === 'text') {
@@ -298,7 +265,7 @@ async function startAnalysis(transcribeOnly = false, mode = currentInputMode) {
             return;
         }
     } else if (mode === 'upload') {
-        valid = audioInput.files.length > 0;
+        valid = Boolean(selectedUploadFile);
         if (!valid) {
             showError('Выберите файл для анализа: аудио или текст (.txt).');
             return;
@@ -317,35 +284,24 @@ async function startAnalysis(transcribeOnly = false, mode = currentInputMode) {
     }
 
     // A text file goes through the same path as pasted text: no transcription.
-    const uploadedFile = mode === 'upload' ? audioInput.files[0] : null;
+    const uploadedFile = mode === 'upload' ? selectedUploadFile : null;
     const uploadedTextFile = isTextFile(uploadedFile);
     const recording = mode === 'record' ? recordedBlob : null;
+    const wait = startAnalysisWait(mode === 'text' || uploadedTextFile ? 480_000 : 3_600_000);
     analysisInProgress = true;
     updatePrimaryActionState();
 
     try {
-        if (uploadedTextFile) {
-            try {
-                text = (await uploadedFile.text()).trim();
-            } catch (error) {
-                showError(`Не удалось прочитать файл: ${error.message || 'неизвестная ошибка'}`);
-                return;
-            }
-            if (!text) {
-                showError('Файл пустой: в нём нет текста для анализа.');
-                return;
-            }
-        }
         const source = describeAnalysisInput(mode, text, uploadedFile);
         feedStart(source.label, transcribeOnly ? 'Расшифровка аудио' : source.sub);
         let result;
         if (mode === 'text' || uploadedTextFile) {
-            result = await analyzeText(text);
+            result = await analyzeText(text, uploadedTextFile ? uploadedFile : null, wait.signal);
             if (uploadedTextFile && result) {
                 result.metadata = { ...(result.metadata || {}), original_filename: uploadedFile.name };
             }
         } else {
-            result = await analyzeAudio(transcribeOnly, { recording, file: uploadedFile });
+            result = await analyzeAudio(transcribeOnly, { recording, file: uploadedFile, signal: wait.signal });
         }
         
         if (result && ['success', 'transcribed'].includes(result.status)) {
@@ -360,20 +316,30 @@ async function startAnalysis(transcribeOnly = false, mode = currentInputMode) {
         
     } catch (error) {
         console.error('Analysis error:', error);
-        feedFail(`Ошибка ${transcribeOnly ? 'расшифровки' : 'анализа'}: ${error.message || 'Неизвестная ошибка'}`);
+        feedFail(wait.signal.aborted ? wait.signal.reason.message
+            : `Ошибка ${transcribeOnly ? 'расшифровки' : 'анализа'}: ${error.message || 'Неизвестная ошибка'}`);
     } finally {
+        wait.finish();
         analysisInProgress = false;
         updatePrimaryActionState();
     }
 }
 
-async function analyzeText(text) {
+async function analyzeText(text, file = null, signal) {
     feedProgressStart([
-        ['prepare', 'Подготовка текста'],
+        ['prepare', file ? 'Чтение файла' : 'Подготовка текста'],
         ['report', 'Подготовка отчёта'],
         ['save', 'Сохранение в «Недавние»'],
     ], 'prepare');
-    
+    if (file) {
+        try {
+            text = (await file.text()).trim();
+        } catch (error) {
+            throw new Error('Не удалось прочитать файл.', { cause: error });
+        }
+        if (!text) throw new Error('Файл пустой: в нём нет текста для анализа.');
+    }
+
     const formData = new FormData();
     formData.append('text', text);
     formData.append('analysis_type', analysisType.value);
@@ -382,7 +348,8 @@ async function analyzeText(text) {
     feedProgressStep('report');
     const response = await fetch(`${API_BASE_URL}/api/analyze_text`, {
         method: 'POST',
-        body: formData
+        body: formData,
+        signal,
     });
     
     if (!response.ok) {
@@ -395,7 +362,7 @@ async function analyzeText(text) {
     return result;
 }
 
-async function analyzeAudio(transcribeOnly, { recording, file } = {}) {
+async function analyzeAudio(transcribeOnly, { recording, file, signal } = {}) {
     const steps = [
         ['prepare', 'Подготовка аудио'],
         ['transcribe', 'Распознавание речи'],
@@ -409,24 +376,21 @@ async function analyzeAudio(transcribeOnly, { recording, file } = {}) {
         throw new Error('Облачная расшифровка отменена. На компьютере можно расшифровать через GigaAM.');
     }
 
-    const isCallRecording = Boolean(recording);
+    const isCallRecording = recording?.size >= MIN_RECORDING_BYTES;
     const participantCount = isCallRecording ? (recordedParticipantCount || 2) : null;
-    const needsDiarization = (isCallRecording && participantCount >= 3)
-        || (!recording && isLikelyVideoFile(file));
+    const needsDiarization = isCallRecording ? participantCount >= 3 : Boolean(file);
     if (needsDiarization) {
         feedProgressStep('prepare', 'Проверяем модель разделения говорящих');
-        await prepareDiarization();
+        await prepareDiarization(signal);
     }
 
     const formData = new FormData();
     
-    if (recording?.size >= MIN_RECORDING_BYTES) {
+    if (isCallRecording) {
         formData.append('file', recording, 'recording.wav');
         formData.append('speaker_layout', recordedSpeakerLayout);
-        if (isCallRecording) {
-            formData.append('source_kind', 'call_recording');
-            formData.append('participant_count', String(participantCount));
-        }
+        formData.append('source_kind', 'call_recording');
+        formData.append('participant_count', String(participantCount));
     } else if (file) {
         formData.append('file', file);
     } else {
@@ -440,7 +404,7 @@ async function analyzeAudio(transcribeOnly, { recording, file } = {}) {
     feedProgressStep('prepare', 'Передаём запись локальному сервису');
     return submitAudioJob(formData, (result, pending) => {
         updateAudioProgress(result, pending, transcribeOnly);
-    });
+    }, signal, isCallRecording ? callRecordingId : null);
 }
 
 const AUDIO_PHASE_STEPS = {
@@ -472,12 +436,23 @@ function updateAudioProgress(result, pending, transcribeOnly) {
     feedProgressUpdate(changes, { id: 'prepare', text: '' });
 }
 
-async function submitAudioJob(formData, onProgress) {
+async function submitAudioJob(formData, onProgress, signal, recordingId = null) {
     const endpoint = `${API_BASE_URL}/api/analyze_audio/jobs`;
     let response;
     try {
-        response = await fetch(endpoint, { method: 'POST', body: formData });
+        if (recordingId) {
+            const fields = Object.fromEntries([...formData].filter(([key]) => key !== 'file'));
+            response = await fetch(`${API_BASE_URL}/api/recording/${encodeURIComponent(recordingId)}/jobs`, {
+                method: 'POST', signal,
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(fields),
+            });
+        }
+        if (!response || (response.status === 404 && formData.has('file'))) {
+            response = await fetch(endpoint, { method: 'POST', body: formData, signal });
+        }
     } catch (error) {
+        if (signal?.aborted) throw signal.reason;
         throw new Error('Не удалось передать запись локальному сервису.', { cause: error });
     }
     const job = await response.json().catch(() => ({}));
@@ -489,9 +464,10 @@ async function submitAudioJob(formData, onProgress) {
     for (;;) {
         await new Promise(resolve => setTimeout(resolve, 1000));
         try {
-            response = await fetch(`${endpoint}/${encodeURIComponent(job.job_id)}`);
+            response = await fetch(`${endpoint}/${encodeURIComponent(job.job_id)}`, { signal });
             connectionErrors = 0;
         } catch (error) {
+            if (signal?.aborted) throw signal.reason;
             if (++connectionErrors >= 3) {
                 throw new Error('Не удалось получить результат от локального сервиса.', { cause: error });
             }
@@ -571,11 +547,12 @@ function renderStandaloneTranscript(result, { recording, historyId } = {}) {
     action.type = 'button';
     action.addEventListener('click', async () => {
         if (analysisInProgress) return;
+        const wait = startAnalysisWait(480_000);
         analysisInProgress = true;
         action.disabled = true;
         updatePrimaryActionState();
         try {
-            const report = await analyzeText(result.transcription);
+            const report = await analyzeText(result.transcription, null, wait.signal);
             if (report.status !== 'success' || !report.analysis) {
                 throw new Error('Сервер не вернул отчёт.');
             }
@@ -606,6 +583,7 @@ function renderStandaloneTranscript(result, { recording, historyId } = {}) {
                 action.disabled = false;
             }
         } finally {
+            wait.finish();
             analysisInProgress = false;
             updatePrimaryActionState();
         }
@@ -617,7 +595,7 @@ function renderStandaloneTranscript(result, { recording, historyId } = {}) {
 async function displayResults(result, recording, { saved, title = null } = {}) {
     if (result.status === 'transcribed') {
         await displayTranscriptionResult(result, recording);
-        feedNote(`Отчёт не создан. ${result.detail}`, 'error');
+        feedNote(result.detail ? `Отчёт не создан. ${result.detail}` : 'Отчёт не создан.', 'error');
         return;
     }
     currentAnalysis = result.analysis;
@@ -777,8 +755,8 @@ function canSwitchTranscript() {
 
 function startNewTranscript() {
     if (!canSwitchTranscript()) return;
-    const hasDraft = textInput.value.trim() || audioInput.files?.length || recordedBlob;
-    if (hasDraft && !currentAnalysisId && !confirm('Начать новый транскрипт и очистить текущий черновик?')) return;
+    const hasDraft = textInput.value.trim() || selectedUploadFile || recordedBlob || callRecordingPendingRead;
+    if ((callRecordingPendingRead || (hasDraft && !currentAnalysisId)) && !confirm('Начать новый транскрипт и очистить текущий черновик?')) return;
     clearAll();
     inputTabList.querySelector('[aria-selected="true"]').focus();
 }
@@ -788,9 +766,10 @@ function clearAll() {
     historyDetailToken += 1;
     textInput.value = '';
     audioInput.value = '';
+    selectedUploadFile = null;
     fileInfo.textContent = 'Файл не выбран';
     analysisType.value = Array.from(analysisType.options).find(option => !option.disabled).value;
-    syncCustomSelect(document.querySelector('[data-select-target="analysisType"]'));
+    syncCustomSelect(analysisType);
     
     hideResults();
     hideError();
@@ -812,6 +791,12 @@ function clearAll() {
     renderAnalysisWarnings([]);
 
     // Reset recording state
+    if (callRecordingId) {
+        void window.__openSpeekInvoke('discard_recording', { recordingId: callRecordingId })
+            .catch(error => console.warn('Recording cleanup failed:', error));
+    }
+    callRecordingId = null;
+    callRecordingPendingRead = false;
     recordedBlob = null;
     recordedSpeakerLayout = 'mixed';
     recordedParticipantCount = null;
@@ -823,7 +808,7 @@ function clearAll() {
         callRecordBtn.classList.remove('recording', 'loading');
         callRecordBtn.disabled = false;
     }
-    if (statusDiv) statusDiv.textContent = 'Готов к записи';
+    if (statusDiv) statusDiv.textContent = '';
     updateServiceStatus('Готов к работе');
     if (audioPlayback) {
         clearRecordingPlayback(audioPlayback);

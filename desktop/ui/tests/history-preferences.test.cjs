@@ -19,59 +19,10 @@ test('migrates legacy preferences without overwriting newer values', () => {
   assert.equal(values.get('rmbot.theme'), 'dark');
 });
 
-test('settings offer and save processing devices independently', async () => {
-    const preferences = fs.readFileSync('public/static/modules/analysis-preferences.js', 'utf8');
-    const settings = fs.readFileSync('public/static/modules/settings.js', 'utf8');
-    const makeSelect = () => ({
-        value: 'cpu',
-        replaceChildren(...options) { this.options = options; },
-        add(option) { this.options.push(option); },
-    });
-    const gigaam = makeSelect();
-    const diarization = makeSelect();
-    const elements = {
-        gigaamDevice: gigaam, diarizationDevice: diarization,
-        modelAnalysis: { value: 'analysis' }, modelChat: { value: 'chat' },
-        modelReasoning: { value: 'auto' }, modelTranscription: { value: 'whisper' },
-        transcriptionMode: { value: 'local' },
-    };
-    const saved = [];
-    const context = {
-        document: { getElementById: id => elements[id] },
-        Option: function (label, value) { this.label = label; this.value = value; },
-        API_BASE_URL: '',
-        fetch: async (_url, request) => {
-            saved.push(JSON.parse(request.body));
-            return { ok: true, json: async () => ({ settings: {} }) };
-        },
-    };
-    const result = await vm.runInNewContext([
-        preferences,
-        settings,
-        `(async () => {
-            renderSettings = () => {};
-            syncSettingsActions = () => {};
-            setSettingsFeedback = () => {};
-            connectionSettings = {};
-            const gigaam = document.getElementById('gigaamDevice');
-            const diarization = document.getElementById('diarizationDevice');
-            fillDeviceSelect(gigaam, 'cpu', 'directml');
-            fillDeviceSelect(diarization, 'cpu', 'vulkan');
-            savedValues.set('gigaamDevice', gigaam.value);
-            savedValues.set('diarizationDevice', diarization.value);
-            diarization.value = 'gpu';
-            await saveSettingGroup('transcription');
-            const selected = diarization.value;
-            fillDeviceSelect(diarization, 'gpu', null);
-            return { selected };
-        })()`,
-    ].join('\n'), context);
-    assert.deepEqual(gigaam.options.map(option => option.value), ['cpu', 'gpu']);
-    assert.equal(gigaam.value, 'cpu');
-    assert.equal(result.selected, 'gpu');
-    assert.deepEqual(saved, [{ diarization_device: 'gpu' }]);
-    assert.deepEqual(diarization.options.map(option => option.value), ['cpu']);
-    assert.equal(diarization.value, 'cpu');
+test('transcription settings keep the local/cloud choice and omit device selectors', () => {
+    const html = fs.readFileSync('app/settings.html', 'utf8');
+    assert.match(html, /id="transcriptionMode"/);
+    assert.doesNotMatch(html, /id="(?:gigaamDevice|diarizationDevice)"/);
 });
 
 test('desktop file actions work without inline handlers in the application markup', () => {
@@ -134,3 +85,28 @@ test('audio upload polls a background job and keeps the transcript when reportin
     ]);
 });
 
+
+test('a native recording starts from disk and sends only analysis fields', async () => {
+    const source = fs.readFileSync('public/static/app.js', 'utf8');
+    const requests = [];
+    const submit = vm.runInNewContext(
+        `${source.slice(source.indexOf('async function submitAudioJob'), source.indexOf('function currentTranscriptExportSource'))}\nsubmitAudioJob`,
+        {
+            API_BASE_URL: '',
+            setTimeout: resolve => resolve(),
+            fetch: async (url, options) => {
+                requests.push([url, options]);
+                return requests.length === 1
+                    ? { status: 202, json: async () => ({ job_id: 'job-1' }) }
+                    : { status: 200, ok: true, json: async () => ({ status: 'success' }) };
+            },
+        },
+    );
+    const form = new FormData();
+    form.append('file', new Blob(['wav bytes']), 'recording.wav');
+    form.append('source_kind', 'call_recording');
+    await submit(form, null, undefined, 'recording-1');
+    assert.equal(requests[0][0], '/api/recording/recording-1/jobs');
+    assert.deepEqual(JSON.parse(requests[0][1].body), { source_kind: 'call_recording' });
+    assert.equal(requests[1][0], '/api/analyze_audio/jobs/job-1');
+});

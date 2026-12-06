@@ -1,6 +1,7 @@
 (async () => {
     const shortcut = document.getElementById('nativeShortcut');
     const autoPaste = document.getElementById('nativeAutoPaste');
+    const setAutoPasteChecked = initSettingsSwitch(autoPaste);
     const apply = document.getElementById('nativeShortcutSave');
     const fields = [
         { input: shortcut, get: 'get_dictation_shortcut', set: 'set_dictation_shortcut', param: 'shortcut', value: () => shortcut.value.trim() },
@@ -32,7 +33,7 @@
             if (field.saved === undefined || field.saved === field.value()) continue;
             try {
                 field.saved = await invoke(field.set, { [field.param]: field.value() });
-                if (field.input === autoPaste) autoPaste.checked = field.saved;
+                if (field.input === autoPaste) setAutoPasteChecked(field.saved);
                 else shortcut.value = field.saved;
             } catch (error) {
                 const label = field.input === autoPaste ? 'Автовставка' : 'Сочетание клавиш';
@@ -50,7 +51,7 @@
         if (result.status !== 'fulfilled') continue;
         const field = fields[index];
         field.saved = result.value;
-        if (field.input === autoPaste) autoPaste.checked = result.value;
+        if (field.input === autoPaste) setAutoPasteChecked(result.value, false);
         else shortcut.value = result.value;
         field.input.disabled = false;
     }

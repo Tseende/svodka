@@ -16,12 +16,21 @@ function initGlossaryEditor() {
         status.classList.toggle('is-error', failed);
     }
 
+    let savedSnapshot;
+
+    function snapshot() {
+        return JSON.stringify(Array.from(entries.children, row => [
+            clean(row.querySelector('input').value),
+            row.querySelector('textarea').value.split(/\r?\n/u).map(clean).filter(Boolean),
+        ]).filter(([term, aliases]) => term || aliases.length));
+    }
+
     function changed() {
-        save.disabled = false;
-        setSettingsDirty('glossary', true);
+        save.disabled = snapshot() === savedSnapshot;
+        setSettingsDirty('glossary', !save.disabled);
         add.disabled = entries.childElementCount >= 2000;
         empty.hidden = entries.childElementCount > 0;
-        setStatus('Есть несохранённые изменения.');
+        setStatus('');
     }
 
     function appendEntry({ correct = '', wrong = [] } = {}) {
@@ -69,6 +78,7 @@ function initGlossaryEditor() {
         empty.hidden = saved.length > 0;
         add.disabled = saved.length >= 2000;
         save.disabled = true;
+        savedSnapshot = snapshot();
         setSettingsDirty('glossary', false);
     }
 

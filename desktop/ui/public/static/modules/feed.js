@@ -38,6 +38,12 @@ const feedEl = document.getElementById('resultFeed');
     feedEl.addEventListener('scroll', schedule, { passive: true });
 })();
 
+document.addEventListener('pointerdown', event => {
+    for (const picker of document.querySelectorAll('.msg-download-picker[open]')) {
+        if (!picker.contains(event.target)) picker.open = false;
+    }
+});
+
 const FEED_VARIANTS = {
     summary: { label: 'Сводка', icon: 'i-text' },
     deep_dive: { label: 'Глубокий разбор', icon: 'i-sparkles' },
@@ -132,7 +138,7 @@ function feedCopy(text, button) {
     done();
 }
 
-function feedTools(copyText) {
+function feedTools(copyText, download) {
     const tools = feedNode('div', 'msg-tools');
     const button = feedNode('button', 'icon-button icon-button-small msg-tool');
     button.type = 'button';
@@ -143,17 +149,63 @@ function feedTools(copyText) {
         feedCopy(typeof copyText === 'function' ? copyText() : copyText, button);
     });
     tools.appendChild(button);
+    if (download && window.__openSpeekInvoke) tools.appendChild(feedDownload(download));
     return tools;
 }
 
-function buildFeedBot({ label, model, markdown, node, copyText }) {
+function feedDownload({ formats, save, note = '' }) {
+    const wrap = feedNode('div', 'msg-download');
+    const picker = feedNode('details', 'msg-download-picker');
+    const trigger = feedNode('summary', 'icon-button icon-button-small msg-tool');
+    trigger.title = 'Скачать';
+    trigger.setAttribute('aria-label', 'Скачать');
+    trigger.appendChild(appIcon('i-download'));
+    const choices = feedNode('div', 'msg-download-options');
+    const status = feedNode('span', 'msg-download-status', note);
+    status.setAttribute('role', 'status');
+    let saving = false;
+    for (const format of formats) {
+        const name = format.toUpperCase();
+        const option = feedNode('button', 'btn btn-quiet btn-small', name);
+        option.type = 'button';
+        option.setAttribute('aria-label', `Скачать в формате ${name}`);
+        option.addEventListener('click', async () => {
+            if (saving) return;
+            saving = true;
+            picker.open = false;
+            trigger.focus();
+            status.textContent = 'Сохранение…';
+            try {
+                status.textContent = await save(format) ? `Файл ${name} сохранён` : note;
+            } catch (error) {
+                status.textContent = `Не удалось сохранить файл. ${error.message || error}`;
+            } finally {
+                saving = false;
+            }
+        });
+        choices.append(option);
+    }
+    picker.append(trigger, choices);
+    picker.addEventListener('keydown', event => {
+        if (event.key !== 'Escape' || !picker.open) return;
+        event.preventDefault();
+        picker.open = false;
+        trigger.focus();
+    });
+    picker.addEventListener('focusout', event => {
+        if (event.relatedTarget && !picker.contains(event.relatedTarget)) picker.open = false;
+    });
+    wrap.append(picker, status);
+    return wrap;
+}
+
+function buildFeedBot({ label, model, markdown, node, copyText, download, reportTitle }) {
     const message = feedNode('div', 'msg msg-bot');
     const head = feedNode('div', 'msg-heading');
     const title = feedNode('div', 'msg-label');
     title.appendChild(feedNode('span', 'msg-label-name', label));
     if (model) title.appendChild(feedNode('span', 'msg-label-model', model));
     head.appendChild(title);
-    if (copyText) head.appendChild(feedTools(copyText));
     message.appendChild(head);
     let body = node;
     if (!body) {
@@ -161,6 +213,17 @@ function buildFeedBot({ label, model, markdown, node, copyText }) {
         renderMarkdownInto(body, markdown);
     }
     message.appendChild(body);
+    if (reportTitle) {
+        download = {
+            formats: ['md', 'txt'],
+            save: format => window.__openSpeekInvoke('export_report', {
+                title: reportTitle(),
+                format,
+                content: format === 'md' ? markdown : body.innerText,
+            }),
+        };
+    }
+    if (copyText) message.appendChild(feedTools(copyText, download));
     return message;
 }
 
@@ -181,6 +244,7 @@ function feedThinking(text) {
     return feedAppend(message);
 }
 
+// Agent steps motion adapted from Kokonut UI's AI State Loading (MIT).
 function feedProgressStart(definitions, firstStep) {
     const card = feedNode('section', 'agent-steps');
     const header = feedNode('button', 'agent-steps-header');
@@ -214,9 +278,11 @@ function feedProgressStart(definitions, firstStep) {
         const detail = feedNode('p', 'agent-step-detail');
         detail.hidden = true;
         content.append(name, detail);
-        row.append(icon, content);
+        const duration = feedNode('span', 'agent-step-duration');
+        duration.hidden = true;
+        row.append(icon, content, duration);
         list.append(row);
-        return [id, { row, icon, name, detail, label, status: null }];
+        return [id, { row, icon, name, detail, duration, label, status: null, started: null }];
     }));
     const started = Date.now();
     const tick = () => {
@@ -240,6 +306,16 @@ function feedProgressUpdate(changes, detail) {
     for (const [id, status] of Object.entries(changes)) {
         const step = run.steps.get(id);
         if (!step || step.status === status) continue;
+        if (status === 'running') {
+            step.started = performance.now();
+            step.duration.hidden = true;
+        } else if (step.status === 'running' && (status === 'done' || status === 'error')) {
+            const seconds = (performance.now() - step.started) / 1000;
+            step.duration.textContent = `${seconds.toLocaleString('ru-RU', {
+                maximumFractionDigits: seconds < 10 ? 1 : 0,
+            })} с`;
+            step.duration.hidden = false;
+        }
         step.status = status;
         step.row.dataset.status = status;
         step.row.hidden = status === 'hidden';
@@ -430,6 +506,8 @@ function buildGlossarySuggestions(suggestions) {
     return box;
 }
 
+let feedTranscriptSequence = 0;
+
 function feedShowTranscription() {
     if (!currentTranscription) {
         feedNote('Расшифровки нет: анализ выполнен по тексту.');
@@ -437,7 +515,7 @@ function feedShowTranscription() {
     }
     const wrap = feedNode('div', 'transcription-wrap');
     const body = feedNode('div', 'analysis-text transcription-text is-collapsed');
-    body.id = 'feedTranscriptText';
+    body.id = `feedTranscriptText-${++feedTranscriptSequence}`;
     renderTranscription(body, currentTranscription);
     const toggle = feedNode('button', 'msg-more', 'Развернуть');
     toggle.type = 'button';
@@ -453,38 +531,18 @@ function feedShowTranscription() {
     });
     wrap.append(body, toggle);
     if (feedGlossarySuggestions.length) wrap.appendChild(buildGlossarySuggestions(feedGlossarySuggestions));
-    if (feedExportSource && window.__openSpeekInvoke) {
-        const source = feedExportSource;
-        const controls = feedNode('div', 'transcription-export');
-        const status = feedNode('span', 'transcription-export-status');
-        status.setAttribute('role', 'status');
-        if (feedSubtitleTiming === 'approximate') status.textContent = 'Таймкоды приблизительные';
-        const formats = feedSubtitleTiming === 'unavailable' ? ['md', 'txt'] : ['srt', 'vtt', 'md', 'txt'];
-        const buttons = formats.map(format => {
-            const button = feedNode('button', 'btn btn-quiet btn-small', format.toUpperCase());
-            button.type = 'button';
-            button.setAttribute('aria-label', `Сохранить расшифровку в ${format.toUpperCase()}`);
-            button.addEventListener('click', async () => {
-                for (const action of buttons) action.disabled = true;
-                try {
-                    const saved = await window.__openSpeekInvoke('export_transcription', { source, format });
-                    if (saved) status.textContent = `Файл ${format.toUpperCase()} сохранён`;
-                } catch (error) {
-                    status.textContent = `Не удалось сохранить файл. ${error.message || error}`;
-                } finally {
-                    for (const action of buttons) action.disabled = false;
-                }
-            });
-            return button;
-        });
-        controls.append(...buttons, status);
-        wrap.append(controls);
-    }
+    const source = feedExportSource;
+    const download = source && {
+        formats: feedSubtitleTiming === 'unavailable' ? ['md', 'txt'] : ['srt', 'vtt', 'md', 'txt'],
+        note: feedSubtitleTiming === 'approximate' ? 'Таймкоды приблизительные' : '',
+        save: format => window.__openSpeekInvoke('export_transcription', { source, format }),
+    };
     const message = feedBot({
         label: 'Расшифровка',
         model: feedTranscriptionMeta,
         node: wrap,
         copyText: currentTranscription,
+        download,
     });
     feedVariantEls.transcription = message;
     feedMarkChip('transcription', false);
@@ -524,7 +582,7 @@ async function feedShowStats() {
     feedMarkChip('stats', true);
     const wait = feedThinking('Считаю структуру разговора…');
     try {
-        const response = await fetch(`${API_BASE_URL}/api/history/${analysisId}/stats`);
+        const response = await fetch(`${API_BASE_URL}/api/history/${analysisId}/stats`, { signal: requestTimeoutSignal(30_000) });
         const data = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
         if (analysisId !== currentAnalysisId || chips !== feedChipsEl) return;
@@ -609,7 +667,7 @@ async function feedOpenVariant(kind) {
     const wait = feedThinking(kind === 'summary' ? 'Готовлю сводку…' : 'Готовлю глубокий разбор…');
     try {
         const url = `${API_BASE_URL}/api/analyses/${analysisId}/variants`;
-        const options = { method: 'POST', body: new FormData() };
+        const options = { method: 'POST', body: new FormData(), signal: requestTimeoutSignal(480_000) };
         options.body.append('variant_type', kind);
         const response = await fetch(url, options);
         const data = await response.json().catch(() => ({}));
@@ -623,6 +681,7 @@ async function feedOpenVariant(kind) {
             model: shortModelName(data.variant?.model_used),
             markdown: content,
             copyText: content,
+            reportTitle: () => meta.label,
         });
     } catch (error) {
         console.error('Variant generation failed:', error);
@@ -667,7 +726,7 @@ function feedShowReport({ analysis, transcription, metadata, fresh, sourceLabel,
     feedHasTranscription = Boolean(transcription);
     feedStats = stats;
     feedGlossarySuggestions = suggestions;
-    const previousTranscript = document.getElementById('feedTranscriptText');
+    const previousTranscript = feedEl.querySelector('.transcription-wrap .transcription-text');
     if (previousTranscript) feedVariantEls.transcription = previousTranscript.closest('.msg');
     const previousStats = feedEl.querySelector('.stats-wrap');
     if (previousStats) feedVariantEls.stats = previousStats.closest('.msg');
@@ -678,7 +737,8 @@ function feedShowReport({ analysis, transcription, metadata, fresh, sourceLabel,
         label: 'Отчёт',
         model: shortModelName((metadata || {}).analysis_model_used),
         markdown: analysis,
-        copyText: fresh ? () => currentAnalysis : analysis,
+        copyText: analysis,
+        reportTitle: () => currentAnalysisTitle || currentAnalysisFilename || 'Отчёт',
     }, { fullWidth: true, animate: fresh });
     feedShowChips({ reveal: false });
     updateChatVisibility();

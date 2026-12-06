@@ -11,7 +11,7 @@ fn runtime(test: impl Future<Output = ()>) {
 }
 
 async fn serve(data: &Path, ffmpeg: PathBuf, ort: Option<PathBuf>) -> (Client, String) {
-    let router = router(data, ffmpeg, ort, "nemo-speech".into(), "test-token").unwrap();
+    let router = router(data, ffmpeg, ort, "nemo-speech".into(), "test-token", Default::default()).unwrap();
     serve_router(router).await
 }
 
@@ -78,74 +78,34 @@ fn audio_job_returns_the_original_error_and_can_be_polled_again() {
 }
 
 #[test]
-fn processing_devices_default_to_cpu_and_save_independently() {
+fn report_template_preserves_markdown_whitespace() {
     runtime(async {
         let data = tempfile::tempdir().unwrap();
         let (client, url) = serve(data.path(), "ffmpeg".into(), None).await;
-        let route = |method| {
-            client
-                .request(method, format!("{url}/api/settings"))
-                .bearer_auth("test-token")
-        };
-        let initial: Value = route(Method::GET)
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(initial["settings"]["gigaam_device"], "cpu");
-        assert_eq!(initial["settings"]["diarization_device"], "cpu");
+        let endpoint = format!("{url}/api/report-templates");
+        let prompt = "    Код с отступом\n\n## Итоги\n- Пункт\n";
 
-        let updated: Value = route(Method::PUT)
-            .json(&json!({"diarization_device":"gpu"}))
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(updated["settings"]["gigaam_device"], "cpu");
-        assert_eq!(updated["settings"]["diarization_device"], "gpu");
-        let invalid = route(Method::PUT)
-            .json(&json!({"gigaam_device":"auto","diarization_device":"cpu"}))
+        let saved = client
+            .post(&endpoint)
+            .bearer_auth("test-token")
+            .json(&json!({"name":"Итоги встречи","prompt":prompt}))
             .send()
             .await
             .unwrap();
-        assert_eq!(invalid.status(), 422);
+        assert_eq!(saved.status(), 201);
+        let saved: Value = saved.json().await.unwrap();
+        assert_eq!(saved["template"]["prompt"], prompt);
 
-        let (client, url) = serve(data.path(), "ffmpeg".into(), None).await;
-        let settings: Value = client
-            .get(format!("{url}/api/settings"))
+        let listed = client
+            .get(&endpoint)
             .bearer_auth("test-token")
             .send()
             .await
             .unwrap()
             .error_for_status()
-            .unwrap()
-            .json()
-            .await
             .unwrap();
-        assert_eq!(settings["settings"]["gigaam_device"], "cpu");
-        assert_eq!(settings["settings"]["diarization_device"], "gpu");
-        let updated: Value = client
-            .put(format!("{url}/api/settings"))
-            .bearer_auth("test-token")
-            .json(&json!({"gigaam_device":"gpu"}))
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(updated["settings"]["gigaam_device"], "gpu");
-        assert_eq!(updated["settings"]["diarization_device"], "gpu");
+        let listed: Value = listed.json().await.unwrap();
+        assert_eq!(listed["templates"][0]["prompt"], prompt);
     });
 }
 

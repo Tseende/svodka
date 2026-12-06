@@ -15,7 +15,6 @@ use std::sync::Mutex;
 pub(super) const WHISPER_MODELS: [&str; 2] =
     ["openai/whisper-large-v3-turbo", "openai/whisper-large-v3"];
 const REASONING: &[&str] = &["auto", "off", "low", "high"];
-const DEVICES: &[&str] = &["cpu", "gpu"];
 
 pub(super) struct Settings {
     path: PathBuf,
@@ -30,8 +29,6 @@ pub(super) struct Config {
     pub analysis_model: String,
     pub chat_model: String,
     pub transcription_model: String,
-    pub gigaam_device: String,
-    pub diarization_device: String,
     github_token: String,
 }
 
@@ -103,23 +100,34 @@ impl Settings {
                 }
             }
             if migrated && path.exists() {
-                let source = std::fs::read_to_string(&path).map_err(ApiError::internal)?;
-                let cleaned = strip_secrets(&source);
-                if cleaned != source {
-                    write_settings(&path, &cleaned)?;
+                let cleanup = std::fs::read_to_string(&path)
+                    .map_err(ApiError::internal)
+                    .and_then(|source| {
+                        let cleaned = strip_secrets(&source);
+                        if cleaned == source {
+                            return Ok(());
+                        }
+                        write_settings(&path, &cleaned)
+                    });
+                if cleanup.is_err() {
+                    log::warn!("Could not remove migrated credentials from the settings file; will retry on startup");
                 }
             } else if !migrated {
                 log::warn!("Credential store unavailable; retaining existing settings for a later migration");
             }
         }
+        for name in NAMES {
+            if values.contains_key(&disabled_credential(name)) {
+                values.entry(name.into()).or_default();
+            } else if let Ok(value) = std::env::var(name) {
+                values.entry(name.into()).or_insert(value);
+            }
+        }
         for key in [
-            "OPENROUTER_API_KEY",
-            "DEEPSEEK_API_KEY",
             "ANALYSIS_MODEL",
             "CHAT_MODEL",
             "TRANSCRIPTION_MODEL",
             "ANALYSIS_REASONING",
-            "GITHUB_TOKEN",
         ] {
             if let Ok(value) = std::env::var(key) {
                 values.insert(key.into(), value);
@@ -153,8 +161,6 @@ impl Settings {
             analysis_model: choice("ANALYSIS_MODEL", SUPPORTED_MODELS, DEFAULT_MODEL),
             chat_model: choice("CHAT_MODEL", SUPPORTED_MODELS, DEFAULT_MODEL),
             transcription_model: choice("TRANSCRIPTION_MODEL", &WHISPER_MODELS, WHISPER_MODELS[0]),
-            gigaam_device: choice("GIGAAM_DEVICE", DEVICES, "cpu"),
-            diarization_device: choice("DIARIZATION_DEVICE", DEVICES, "cpu"),
             github_token: value("GITHUB_TOKEN"),
         }
     }
@@ -176,8 +182,6 @@ impl Settings {
                 "analysis_model": config.model(None)?, "chat_model": config.model(Some(&config.chat_model))?,
                 "analysis_models": config.available_models(),
                 "transcription_model": config.transcription_model, "transcription_models": WHISPER_MODELS,
-                "gigaam_device": config.gigaam_device, "gigaam_gpu_backend": crate::asr::gpu_device(),
-                "diarization_device": config.diarization_device, "diarization_gpu_backend": crate::diarization::gpu_device(),
                 "analysis_reasoning": config.provider.analysis_reasoning, "reasoning_levels": REASONING,
                 "app_version": env!("CARGO_PKG_VERSION"), "github_token_configured": !config.github_token.is_empty(),
                 "github_token_masked": mask(&config.github_token),
@@ -241,8 +245,6 @@ impl Settings {
                 &WHISPER_MODELS,
             ),
             ("analysis_reasoning", "ANALYSIS_REASONING", REASONING),
-            ("gigaam_device", "GIGAAM_DEVICE", DEVICES),
-            ("diarization_device", "DIARIZATION_DEVICE", DEVICES),
         ] {
             let Some(choice) = payload
                 .get(field)
@@ -295,6 +297,14 @@ impl Settings {
         }
         for (name, value) in updates {
             if self.secure && NAMES.contains(&name) {
+                let disabled = disabled_credential(name);
+                source = strip_names(&source, &[&disabled]);
+                if value.is_empty() {
+                    if !source.is_empty() && !source.ends_with('\n') {
+                        source.push('\n');
+                    }
+                    source.push_str(&format!("{disabled}=1\n"));
+                }
                 next.insert(name.into(), value);
                 continue;
             }
@@ -322,13 +332,17 @@ impl Settings {
     }
 }
 
+fn disabled_credential(name: &str) -> String {
+    format!("OPENSPEEK_DISABLED_{name}")
+}
+
 fn invalid(message: impl Into<String>) -> ApiError {
     ApiError(StatusCode::UNPROCESSABLE_ENTITY, message.into())
 }
 
 fn mask(key: &str) -> String {
     let chars: Vec<_> = key.chars().collect();
-    if chars.len() <= 12 {
+    if chars.len() < 20 {
         return "•".repeat(chars.len());
     }
     let start: String = chars[..6].iter().collect();
@@ -414,6 +428,30 @@ mod secret_tests {
             .unwrap()
             .contains("new"));
     }
+    #[test]
+    fn disabled_key_remains_disabled_after_restart_until_saved_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Mock::default());
+        let open = || Settings::open_with_store(dir.path(), Box::new(store.clone()), true).unwrap();
+
+        open().update(&json!({"deepseek_api_key":""})).unwrap();
+        assert!(open()
+            .config()
+            .unwrap()
+            .provider
+            .deepseek_api_key
+            .is_empty());
+        assert!(std::fs::read_to_string(dir.path().join(".env"))
+            .unwrap()
+            .contains("OPENSPEEK_DISABLED_DEEPSEEK_API_KEY=1"));
+
+        open().update(&json!({"deepseek_api_key":"saved"})).unwrap();
+        assert_eq!(open().config().unwrap().provider.deepseek_api_key, "saved");
+        assert!(!std::fs::read_to_string(dir.path().join(".env"))
+            .unwrap()
+            .contains("OPENSPEEK_DISABLED_DEEPSEEK_API_KEY"));
+    }
+
     #[test]
     fn failed_migration_does_not_remove_plaintext() {
         let dir = tempfile::tempdir().unwrap();

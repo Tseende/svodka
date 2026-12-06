@@ -1,16 +1,36 @@
-// ===== markdown.js — рендер markdown-ответов модели в красивый HTML =====
-// Обёртка над marked: экранирует сырой HTML (безопасность), затем рендерит markdown.
+function escapeMarkdownHtml(text) {
+    return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function safeMarkdownUrl(href, protocols) {
+    try {
+        const url = new URL(href, document.baseURI);
+        return protocols.includes(url.protocol) ? url.href : null;
+    } catch {
+        return null;
+    }
+}
 
 function renderMarkdown(text) {
     if (!text) return '';
-    // Only '&' and '<' need escaping to neutralise raw HTML; keeping '>' lets
-    // markdown blockquotes ("> текст") render instead of showing a literal '>'.
-    const safe = String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+    const source = String(text);
     try {
-        return window.marked.parse(safe, { breaks: true, gfm: true });
+        const renderer = new window.marked.Renderer();
+        renderer.html = ({ text }) => escapeMarkdownHtml(text);
+        renderer.link = function (token) {
+            const href = safeMarkdownUrl(token.href, ['http:', 'https:', 'mailto:']);
+            return href === null ? this.parser.parseInline(token.tokens)
+                : window.marked.Renderer.prototype.link.call(this, { ...token, href });
+        };
+        renderer.image = function (token) {
+            const href = safeMarkdownUrl(token.href, ['http:', 'https:']);
+            return href === null ? escapeMarkdownHtml(token.text)
+                : window.marked.Renderer.prototype.image.call(this, { ...token, href });
+        };
+        return window.marked.parse(source, { breaks: true, gfm: true, renderer });
     } catch (e) {
         console.error('Markdown render failed:', e);
-        return safe.replace(/\n/g, '<br>');
+        return escapeMarkdownHtml(source).replace(/\n/g, '<br>');
     }
 }
 

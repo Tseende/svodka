@@ -1,5 +1,6 @@
 const THEME_STORAGE_KEY = 'openspeek.theme';
 const systemDarkTheme = window.matchMedia('(prefers-color-scheme: dark)');
+const themeOptions = document.querySelectorAll('input[name="settingsTheme"]');
 
 function getPreferredTheme() {
     try {
@@ -16,8 +17,7 @@ function resolveTheme(preference) {
 
 function applyTheme(preference) {
     document.documentElement.dataset.theme = resolveTheme(preference);
-    const select = document.getElementById('settingsTheme');
-    if (select) select.value = preference;
+    for (const option of themeOptions) option.checked = option.value === preference;
     window.__openSpeekInvoke?.('sync_window_theme', {
         dark: preference === 'system' ? null : preference === 'dark',
     })
@@ -27,6 +27,13 @@ function applyTheme(preference) {
 function setThemePreference(theme) {
     localStorage.setItem(THEME_STORAGE_KEY, theme);
     applyTheme(theme);
+}
+
+function initThemeSettings() {
+    for (const option of themeOptions) {
+        option.addEventListener('change', () => setThemePreference(option.value));
+        option.disabled = false;
+    }
 }
 
 systemDarkTheme.addEventListener('change', () => {

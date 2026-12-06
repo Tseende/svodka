@@ -2,71 +2,104 @@
             <aside class="settings-sidebar">
                 <h1 id="settings-heading">Настройки</h1>
                 <nav aria-label="Разделы настроек" class="settings-nav">
-                    <button class="settings-category" type="button" data-settings-panel="settings-connection" aria-controls="settings-connection" aria-current="true">
+                    <button class="nav-item settings-category" type="button" data-settings-panel="settings-general" aria-controls="settings-general" aria-current="true">
+                        <svg class="icon" aria-hidden="true"><use href="#i-adjustments"></use></svg>
+                        <span>Общие настройки</span>
+                    </button>
+                    <button class="nav-item settings-category" type="button" data-settings-panel="settings-connection" aria-controls="settings-connection">
                         <svg class="icon" aria-hidden="true"><use href="#i-plug-connected"></use></svg>
-                        <span>Подключение</span>
+                        <span>Облачные модели</span>
                         <span class="settings-dirty" role="img" aria-label="Есть несохранённые изменения" title="Есть несохранённые изменения" hidden></span>
                     </button>
-                    <button class="settings-category" type="button" data-settings-panel="settings-models" aria-controls="settings-models">
-                        <svg class="icon" aria-hidden="true"><use href="#i-sparkles"></use></svg>
-                        <span>Модели</span>
-                        <span class="settings-dirty" role="img" aria-label="Есть несохранённые изменения" title="Есть несохранённые изменения" hidden></span>
-                    </button>
-                    <button class="settings-category" type="button" data-settings-panel="settings-transcription" aria-controls="settings-transcription">
+                    <button class="nav-item settings-category" type="button" data-settings-panel="settings-transcription" aria-controls="settings-transcription">
                         <svg class="icon" aria-hidden="true"><use href="#i-file-audio"></use></svg>
                         <span>Расшифровка</span>
                         <span class="settings-dirty" role="img" aria-label="Есть несохранённые изменения" title="Есть несохранённые изменения" hidden></span>
                     </button>
-                    <button class="settings-category" type="button" data-settings-panel="settings-capture" aria-controls="settings-capture">
+                    <button class="nav-item settings-category" type="button" data-settings-panel="settings-capture" aria-controls="settings-capture">
                         <svg class="icon" aria-hidden="true"><use href="#i-microphone"></use></svg>
                         <span>Запись и диктовка</span>
                         <span class="settings-dirty" role="img" aria-label="Есть несохранённые изменения" title="Есть несохранённые изменения" hidden></span>
                     </button>
-                    <button class="settings-category" type="button" data-settings-panel="settings-reports" aria-controls="settings-reports">
+                    <button class="nav-item settings-category" type="button" data-settings-panel="settings-reports" aria-controls="settings-reports">
                         <svg class="icon" aria-hidden="true"><use href="#i-text"></use></svg>
-                        <span>Отчёты</span>
+                        <span>Шаблоны итогов</span>
                         <span class="settings-dirty" role="img" aria-label="Есть несохранённые изменения" title="Есть несохранённые изменения" hidden></span>
                     </button>
-                    <button class="settings-category" type="button" data-settings-panel="settings-glossary" aria-controls="settings-glossary">
+                    <button class="nav-item settings-category" type="button" data-settings-panel="settings-glossary" aria-controls="settings-glossary">
                         <svg class="icon" aria-hidden="true"><use href="#i-glossary"></use></svg>
                         <span>Словарь</span>
                         <span class="settings-dirty" role="img" aria-label="Есть несохранённые изменения" title="Есть несохранённые изменения" hidden></span>
                     </button>
                 </nav>
-                <div class="settings-theme">
-                    <label for="settingsTheme"><svg class="icon" aria-hidden="true"><use href="#i-sun"></use></svg>Тема</label>
-                    <select id="settingsTheme">
-                        <option value="system">Системная</option>
-                        <option value="light">Светлая</option>
-                        <option value="dark">Тёмная</option>
-                    </select>
-                </div>
             </aside>
             <div class="settings-content">
-                <section class="settings-panel" id="settings-connection" aria-labelledby="settings-connection-title">
+                <section class="settings-panel" id="settings-general" aria-labelledby="settings-general-title">
                     <header class="settings-panel-header">
-                        <h2 tabindex="-1" id="settings-connection-title">Подключение</h2>
-                        <p>Ключи для моделей, которые готовят отчёты, отвечают в чате и расшифровывают аудио в облаке.</p>
+                        <h2 tabindex="-1" id="settings-general-title">Общие настройки</h2>
                     </header>
-                    <div class="settings-surface settings-connection-card">
+                    <section class="settings-surface theme-settings" aria-labelledby="settings-theme-title">
+                        <div>
+                            <h3 id="settings-theme-title">Тема</h3>
+                            <p id="settings-theme-hint">Выберите оформление svodka или используйте тему системы.</p>
+                        </div>
+                        <fieldset class="theme-options" aria-labelledby="settings-theme-title" aria-describedby="settings-theme-hint">
+                            <label class="theme-option">
+                                <input class="visually-hidden" type="radio" name="settingsTheme" value="system" checked disabled>
+                                <span class="theme-preview theme-preview-system" aria-hidden="true">
+                                    <span class="theme-preview-tone"><span class="theme-preview-window"><i></i><b></b></span></span>
+                                    <span class="theme-preview-tone theme-preview-dark"><span class="theme-preview-window"><i></i><b></b></span></span>
+                                </span>
+                                <span class="theme-option-caption">Системная<svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></span>
+                            </label>
+                            <label class="theme-option">
+                                <input class="visually-hidden" type="radio" name="settingsTheme" value="light" disabled>
+                                <span class="theme-preview" aria-hidden="true">
+                                    <span class="theme-preview-tone"><span class="theme-preview-window"><i></i><b></b></span></span>
+                                </span>
+                                <span class="theme-option-caption">Светлая<svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></span>
+                            </label>
+                            <label class="theme-option">
+                                <input class="visually-hidden" type="radio" name="settingsTheme" value="dark" disabled>
+                                <span class="theme-preview" aria-hidden="true">
+                                    <span class="theme-preview-tone theme-preview-dark"><span class="theme-preview-window"><i></i><b></b></span></span>
+                                </span>
+                                <span class="theme-option-caption">Тёмная<svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></span>
+                            </label>
+                        </fieldset>
+                    </section>
+                </section>
+                <section class="settings-panel" id="settings-connection" aria-labelledby="settings-connection-title" hidden>
+                    <header class="settings-panel-header">
+                        <h2 tabindex="-1" id="settings-connection-title">Облачные модели</h2>
+                        <p>Выберите провайдера, чтобы подключить API-ключ и настроить модели.</p>
+                    </header>
+                    <div class="settings-surface settings-connection">
                         <p class="settings-summary" id="connectionLoadError" role="status" hidden></p>
                         <button class="btn btn-quiet btn-small" id="retrySettings" type="button" hidden>Повторить загрузку</button>
-                        <fieldset class="provider-picker">
-                            <legend>API-провайдер</legend>
-                            <label><input type="radio" name="keyProvider" value="openrouter"><img src="/static/vendor/thesvg/openrouter.svg" alt="">OpenRouter</label>
-                            <label><input type="radio" name="keyProvider" value="deepseek"><img src="/static/vendor/thesvg/deepseek.svg" alt="">DeepSeek</label>
-                        </fieldset>
-                        <div>
+                        <div class="settings-field">
+                            <label for="keyProvider">API-провайдер</label>
+                            <select id="keyProvider" data-model-select>
+                                <option value="" selected disabled hidden>Выберите провайдера</option>
+                                <option value="openrouter">OpenRouter</option>
+                                <option value="deepseek">DeepSeek</option>
+                            </select>
+                        </div>
+                        <div class="settings-connection-key" id="providerKeySettings" hidden>
+                            <div class="settings-key-heading">
+                                <h3 id="providerKeyLabel">API-ключ</h3>
+                                <small id="settingsStatus" class="settings-status" role="status"></small>
+                            </div>
                             <p class="settings-lead" id="providerDescription"></p>
-                            <div class="settings-status" id="settingsStatus" role="status"></div>
                             <label class="settings-field" for="providerKeyInput">
-                                <span id="providerKeyLabel">API-ключ</span>
-                                <input type="password" id="providerKeyInput" aria-describedby="settingsHint" autocomplete="off" spellcheck="false">
+                                <input type="password" id="providerKeyInput" aria-labelledby="providerKeyLabel" aria-describedby="providerKeyHelp settingsHint" autocomplete="off" spellcheck="false">
                             </label>
+                            <p class="settings-key-help" id="providerKeyHelp">
+                                <button type="button" class="settings-key-link" id="providerAccountBtn">Получить API-ключ</button>
+                            </p>
                             <div class="settings-actions">
                                 <button type="button" class="btn btn-primary btn-small" id="saveKeyBtn" disabled>Сохранить ключ</button>
                                 <button type="button" class="btn btn-quiet btn-small" id="showKeyToggle">Показать</button>
-                                <button type="button" class="btn btn-quiet btn-small" id="providerAccountBtn">Кабинет провайдера</button>
                                 <button type="button" class="btn btn-quiet btn-small" id="removeDeepseekBtn" hidden>Отключить DeepSeek</button>
                             </div>
                             <p class="settings-hint" id="settingsHint" role="status"></p>
@@ -75,34 +108,52 @@
                                 <div class="settings-details-body"><p>API-ключ хранится в защищённом хранилище системы. Остальные настройки хранятся в файле <code id="settingsFilePath">…</code>.</p></div>
                             </details>
                         </div>
+                        <details class="settings-details" id="connectionRouting" hidden>
+                            <summary>Текущие подключения<svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg></summary>
+                            <div class="settings-details-body">
+                                <p><strong>Отчёты и чат</strong> · <span id="textProviderRoute"></span></p>
+                                <p><strong>Расшифровка аудио</strong> · <span id="transcriptionProviderRoute"></span></p>
+                            </div>
+                        </details>
                     </div>
-                </section>
-                <section class="settings-panel" id="settings-models" aria-labelledby="settings-models-title" hidden>
-                    <header class="settings-panel-header">
-                        <h2 tabindex="-1" id="settings-models-title">Модели</h2>
-                        <p>Модели для анализа встреч и чата по отчётам.</p>
-                    </header>
-                    <div class="settings-surface">
-                        <div class="settings-field">
-                            <label for="modelAnalysis" id="modelAnalysisTitle">Модель анализа встреч</label>
-                            <select id="modelAnalysis" data-model-select aria-describedby="modelAnalysisHint"></select>
-                            <small id="modelAnalysisHint">Готовит отчёты, оценки и рекомендации по встречам.</small>
+                    <section class="settings-group" id="providerModels" aria-labelledby="providerModelsTitle" hidden>
+                        <h3 id="providerModelsTitle">Отчёты и чат</h3>
+                        <div class="settings-surface">
+                            <div class="settings-field">
+                                <label for="modelAnalysis" id="modelAnalysisTitle">Модель анализа встреч</label>
+                                <select id="modelAnalysis" data-model-select aria-describedby="modelAnalysisHint"></select>
+                                <small id="modelAnalysisHint">Готовит отчёты, оценки и рекомендации по встречам.</small>
+                            </div>
+                            <div class="settings-field">
+                                <label for="modelReasoning">Размышления модели при анализе</label>
+                                <select id="modelReasoning" aria-describedby="modelReasoningHint"></select>
+                                <small id="modelReasoningHint">Чем выше уровень, тем дольше готовятся отчёты и сводки. На чат эта настройка не влияет.</small>
+                            </div>
+                            <div class="settings-field">
+                                <label for="modelChat" id="modelChatTitle">Модель чата по отчёту</label>
+                                <select id="modelChat" data-model-select aria-describedby="modelChatHint"></select>
+                                <small id="modelChatHint">Отвечает на уточняющие вопросы после анализа.</small>
+                            </div>
                         </div>
-                        <label class="settings-field" for="modelReasoning">
-                            <span>Размышления модели при анализе</span>
-                            <select id="modelReasoning"></select>
-                            <small>Чем выше уровень, тем дольше готовятся отчёты и сводки. На чат эта настройка не влияет.</small>
-                        </label>
-                        <div class="settings-field">
-                            <label for="modelChat" id="modelChatTitle">Модель чата по отчёту</label>
-                            <select id="modelChat" data-model-select aria-describedby="modelChatHint"></select>
-                            <small id="modelChatHint">Отвечает на уточняющие вопросы после анализа.</small>
+                        <div class="settings-apply">
+                            <p class="settings-feedback" id="modelsHint" role="status">Загружаем настройки…</p>
+                            <button type="button" class="btn btn-primary btn-small" id="saveModelsBtn" disabled>Применить</button>
                         </div>
-                    </div>
-                    <div class="settings-apply">
-                        <p class="settings-feedback" id="modelsHint" role="status">Загружаем настройки…</p>
-                        <button type="button" class="btn btn-primary btn-small" id="saveModelsBtn" disabled>Применить</button>
-                    </div>
+                    </section>
+                    <section class="settings-group" id="providerWhisper" aria-labelledby="providerWhisperTitle" hidden>
+                        <h3 id="providerWhisperTitle">Облачная расшифровка</h3>
+                        <div class="settings-surface">
+                            <div class="settings-field">
+                                <label for="modelTranscription">Модель Whisper</label>
+                                <select id="modelTranscription" data-model-select aria-describedby="modelTranscriptionHint"></select>
+                                <small id="modelTranscriptionHint">Используется, когда в разделе «Расшифровка» выбран режим «Облако».</small>
+                            </div>
+                        </div>
+                        <div class="settings-apply">
+                            <p class="settings-feedback" id="whisperHint" role="status"></p>
+                            <button type="button" class="btn btn-primary btn-small" id="saveWhisperBtn" disabled>Применить</button>
+                        </div>
+                    </section>
                 </section>
                 <section class="settings-panel" id="settings-transcription" aria-labelledby="settings-transcription-title" hidden>
                     <header class="settings-panel-header">
@@ -117,19 +168,6 @@
                                 <option value="cloud">Облако · Whisper</option>
                             </select>
                             <small id="transcriptionHint">Аудио остаётся на компьютере. Для отчёта текст отправляется провайдеру выбранной модели.</small>
-                        </div>
-                        <div class="settings-field" id="cloudTranscriptionField" hidden>
-                            <label for="modelTranscription" id="modelTranscriptionTitle">Модель облачной расшифровки</label>
-                            <select id="modelTranscription" data-model-select></select>
-                        </div>
-                        <div class="settings-field" id="localTranscriptionField">
-                            <label for="gigaamDevice">Распознавание речи · GigaAM</label>
-                            <select id="gigaamDevice" aria-describedby="processingDeviceHint"><option value="cpu">ЦП</option></select>
-                        </div>
-                        <div class="settings-field">
-                            <label for="diarizationDevice">Разделение говорящих · Nemotron</label>
-                            <select id="diarizationDevice" aria-describedby="processingDeviceHint"><option value="cpu">ЦП</option></select>
-                            <small id="processingDeviceHint">Если выбранный ускоритель недоступен, обработка продолжится на ЦП.</small>
                         </div>
                     </div>
                     <div class="settings-apply">
@@ -159,58 +197,68 @@
                 </section>
                 <section class="settings-panel" id="settings-reports" aria-labelledby="settings-reports-title" hidden>
                     <header class="settings-panel-header">
-                        <h2 tabindex="-1" id="settings-reports-title">Отчёты</h2>
-                        <p>Настройте детализацию, набор доступных отчётов и свои шаблоны.</p>
+                        <h2 tabindex="-1" id="settings-reports-title">Шаблоны итогов</h2>
+                        <p>Задайте структуру итогов встречи и выберите, какие шаблоны будут доступны при анализе.</p>
                     </header>
-                    <div class="settings-surface">
-                        <label class="settings-field" for="lengthMode">
-                            <span>Детализация</span>
-                            <select id="lengthMode" aria-describedby="lengthModeHint">
-                                <option value="Bullet">Буллиты</option>
-                                <option value="Short">Коротко</option>
-                                <option value="Medium" selected>Средне</option>
-                                <option value="Long">Подробно</option>
-                            </select>
-                            <small id="lengthModeHint">Выберите объём отчёта.</small>
-                        </label>
-                        <div class="settings-report-types">
-                            <fieldset class="report-type-settings" aria-describedby="reportTypeHint">
-                                <legend>Типы отчётов в разделе «Анализ»</legend>
+                    <section class="settings-group" aria-labelledby="reportTemplateEditorTitle">
+                        <h3 id="reportTemplateEditorTitle">Мои шаблоны</h3>
+                        <form id="reportTemplateForm" class="report-template-form">
+                            <fieldset id="reportTemplateFields" class="report-template-fields" disabled>
+                                <div class="report-template-meta">
+                                    <div class="settings-field" id="reportTemplateChoiceField" hidden>
+                                        <label for="reportTemplateChoice">Сохранённые шаблоны</label>
+                                        <select id="reportTemplateChoice"></select>
+                                    </div>
+                                    <button type="button" class="btn btn-secondary btn-small" id="newReportTemplate">Создать шаблон</button>
+                                </div>
+                                <div class="settings-field report-template-name">
+                                    <label for="reportTemplateName">Название в меню анализа</label>
+                                    <input id="reportTemplateName" required maxlength="80" placeholder="Например, «Итоги планёрки»">
+                                </div>
+                                <div class="report-template-document">
+                                    <div class="report-template-toolbar">
+                                        <label for="reportTemplatePrompt">Структура и инструкции</label>
+                                        <div class="report-template-modes" role="group" aria-label="Режим редактора">
+                                            <button type="button" class="btn btn-quiet btn-small" id="reportTemplateEditMode" aria-pressed="true" aria-controls="reportTemplatePrompt">Редактор</button>
+                                            <button type="button" class="btn btn-quiet btn-small" id="reportTemplatePreviewMode" aria-pressed="false" aria-controls="reportTemplatePreview">Предпросмотр</button>
+                                        </div>
+                                    </div>
+                                    <textarea id="reportTemplatePrompt" rows="11" maxlength="12000" spellcheck="false" aria-describedby="reportTemplateHelp"></textarea>
+                                    <div id="reportTemplatePreview" class="report-template-preview analysis-text" role="region" aria-label="Предпросмотр Markdown" tabindex="0" hidden></div>
+                                </div>
+                                <p id="reportTemplateHelp" class="report-template-help">Используйте Markdown или обычный текст. При анализе svodka добавит расшифровку встречи.</p>
+                                <div class="report-template-actions">
+                                    <button type="submit" class="btn btn-primary btn-small">Сохранить шаблон</button>
+                                    <button type="button" class="btn btn-secondary btn-small" id="insertReportTemplateExample">Вставить пример</button>
+                                    <button type="button" class="btn btn-quiet btn-small" id="deleteReportTemplate" hidden>Удалить</button>
+                                </div>
+                            </fieldset>
+                            <p class="settings-hint" id="reportTemplateStatus" role="status"></p>
+                            <button class="btn btn-quiet btn-small" id="retryReportTemplates" type="button" hidden>Повторить загрузку</button>
+                        </form>
+                    </section>
+                    <section class="settings-group" aria-labelledby="reportDefaultsTitle">
+                        <h3 id="reportDefaultsTitle">Настройки анализа</h3>
+                        <div class="settings-surface">
+                            <div class="settings-field">
+                                <label for="lengthMode">Детализация</label>
+                                <select id="lengthMode" aria-describedby="lengthModeHint">
+                                    <option value="Bullet">Список пунктов</option>
+                                    <option value="Short">Коротко</option>
+                                    <option value="Medium" selected>Средне</option>
+                                    <option value="Long">Подробно</option>
+                                </select>
+                                <small id="lengthModeHint">Объём итогов для встроенных шаблонов.</small>
+                            </div>
+                            <fieldset class="settings-report-types report-type-settings" aria-describedby="reportTypeHint">
+                                <legend>Шаблоны в меню «Тип анализа»</legend>
                                 <div class="report-type-options" id="reportTypeOptions"></div>
+                                <small>«Правка расшифровки» исправляет пунктуацию и явные ошибки распознавания без пересказа. Исходная расшифровка не меняется; для правки текст отправляется провайдеру выбранной модели.</small>
                                 <div class="report-type-actions">
-                                    <p class="settings-hint" id="reportTypeHint">Хотя бы один тип должен быть включён.</p>
+                                    <p class="settings-hint" id="reportTypeHint">В меню должен остаться хотя бы один шаблон.</p>
                                     <button class="btn btn-quiet btn-small" type="button" id="showAllReportTypes" disabled>Показать все</button>
                                 </div>
                             </fieldset>
-                        </div>
-                    </div>
-                    <section class="settings-group" id="reportTemplatesSettings">
-                        <h3>Свои шаблоны</h3>
-                        <div class="settings-surface">
-                            <form id="reportTemplateForm">
-                                <fieldset id="reportTemplateFields" class="report-template-fields" disabled>
-                                    <label class="settings-field" for="reportTemplateChoice">
-                                        <span>Шаблон</span>
-                                        <select id="reportTemplateChoice"><option value="">Новый шаблон</option></select>
-                                    </label>
-                                    <label class="settings-field" for="reportTemplateName">
-                                        <span>Название</span>
-                                        <input id="reportTemplateName" required maxlength="80" placeholder="Например, «Проверка адаптации»" />
-                                    </label>
-                                    <label class="settings-field" for="reportTemplatePrompt">
-                                        <span>Промпт</span>
-                                        <textarea id="reportTemplatePrompt" rows="7" required maxlength="12000" aria-describedby="reportTemplateHelp"></textarea>
-                                        <small id="reportTemplateHelp">Опишите нужные разделы, формат и объём. svodka добавит текст встречи автоматически.</small>
-                                    </label>
-                                    <div class="settings-actions">
-                                        <button type="submit" class="btn btn-primary btn-small">Сохранить шаблон</button>
-                                        <button type="button" class="btn btn-quiet btn-small" id="newReportTemplate" hidden>Новый шаблон</button>
-                                        <button type="button" class="btn btn-quiet btn-small" id="deleteReportTemplate" hidden>Удалить</button>
-                                    </div>
-                                </fieldset>
-                                <p class="settings-hint" id="reportTemplateStatus" role="status"></p>
-                                <button class="btn btn-quiet btn-small" id="retryReportTemplates" type="button" hidden>Повторить загрузку</button>
-                            </form>
                         </div>
                     </section>
                 </section>
@@ -222,13 +270,27 @@
                     <section class="settings-group">
                         <h3>Записи звонков</h3>
                         <div class="settings-surface">
+                            <div class="settings-field">
+                                <label for="callParticipantCount">Участников, включая меня</label>
+                                <select id="callParticipantCount">
+                                    <option value="2" selected>2</option>
+                                    <option value="3">3</option>
+                                    <option value="4">4</option>
+                                    <option value="5">5</option>
+                                    <option value="6">6</option>
+                                    <option value="7">7</option>
+                                    <option value="8">8</option>
+                                    <option value="9">9</option>
+                                    <option value="10">10+</option>
+                                </select>
+                            </div>
                             <div class="settings-row">
                                 <div>
                                     <h4>Папка для аудиозаписей</h4>
                                     <p class="settings-summary" id="recordingFolder" role="status">Загружаем папку…</p>
                                 </div>
                                 <div class="settings-actions">
-                                    <button type="button" class="btn btn-quiet btn-small" id="chooseRecordingFolder">Выбрать папку</button>
+                                    <button type="button" class="btn btn-secondary btn-small" id="chooseRecordingFolder">Выбрать папку</button>
                                     <button type="button" class="btn btn-quiet btn-small" id="clearRecordingFolder" hidden>Отключить</button>
                                 </div>
                             </div>
@@ -248,7 +310,10 @@
                             </div>
                             <label class="settings-row">
                                 <span><strong>Вставлять текст в активное поле</strong><small>Без автовставки текст копируется в буфер обмена.</small></span>
-                                <input class="settings-switch" type="checkbox" role="switch" id="nativeAutoPaste" disabled>
+                                <span class="settings-switch">
+                                    <input type="checkbox" role="switch" id="nativeAutoPaste" disabled>
+                                    <span class="settings-switch-track" aria-hidden="true"></span>
+                                </span>
                             </label>
                         </div>
                         <div class="settings-apply">

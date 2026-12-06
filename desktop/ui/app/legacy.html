@@ -65,13 +65,6 @@
         <div class="app-main">
         <div class="app-main-content">
         <div class="visually-hidden" id="serviceStatus" role="status">Готов к работе</div>
-        <div class="gigaam-setup" id="gigaamSetup" hidden>
-            <div class="gigaam-setup-row">
-                <span id="gigaamSetupMessage" role="status"></span>
-                <button type="button" class="btn btn-quiet btn-small" id="retryGigaamSetup" hidden>Повторить загрузку</button>
-            </div>
-            <progress id="gigaamSetupProgress" aria-label="Скачивание модели GigaAM"></progress>
-        </div>
 
         <main class="analysis-view">
             <section class="error-section" id="errorSection" style="display: none;" role="alert"><div class="error-message"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg><span id="errorMessage"></span></div></section>
@@ -88,72 +81,48 @@
                 </header>
 
                 <div class="workspace-card source-card" id="fileDropZone">
-                    <div class="mode-panel" id="recordPanel" role="tabpanel" aria-labelledby="modeRecord" data-panel="record">
-                        <div class="recording-controls">
-                            <div class="device-pickers">
-                                <div class="device-picker"><label for="microphoneSelect">Микрофон</label><select id="microphoneSelect"><option value="default">Микрофон по умолчанию</option></select></div>
-                                <div class="device-picker"><label for="systemAudioSelect">Системный звук</label><select id="systemAudioSelect"><option value="none">Без системного звука</option></select></div>
-                            </div>
-                            <div class="participant-picker">
-                                <label for="callParticipantCount">Участников, включая меня</label>
-                                <select id="callParticipantCount">
-                                    <option value="2" selected>2</option>
-                                    <option value="3">3</option>
-                                    <option value="4">4</option>
-                                    <option value="5">5</option>
-                                    <option value="6">6</option>
-                                    <option value="7">7</option>
-                                    <option value="8">8</option>
-                                    <option value="9">9</option>
-                                    <option value="10">10+</option>
-                                </select>
-                                <small id="callParticipantHint">Разметка по каналам: микрофон и системный звук.</small>
-                            </div>
-                            <div class="device-actions">
-                                <div class="device-action-buttons">
-                                    <button type="button" class="btn btn-secondary btn-small" id="refreshDevicesBtn"><svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg>Обновить</button>
-                                    <button type="button" class="btn btn-secondary btn-small" id="checkAudioBtn"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>Проверить звук</button>
+                    <div class="source-inputs">
+                        <div class="mode-panel" id="recordPanel" role="tabpanel" aria-labelledby="modeRecord" data-panel="record">
+                            <div class="recording-controls">
+                                <div class="device-pickers">
+                                    <div><label for="microphoneSelect">Микрофон</label><select id="microphoneSelect"><option value="default">Микрофон по умолчанию</option></select></div>
+                                    <div id="systemAudioAvailability"></div>
                                 </div>
-                                <div class="recording-status" id="recordingStatus" role="status">Готов к записи</div>
+                                <div class="recording-actions">
+                                    <button id="callRecordBtn" class="btn btn-record"><svg class="icon" aria-hidden="true"><use href="#i-player-record"></use></svg><span>Начать запись звонка</span></button>
+                                </div>
+                                <div class="recording-status" id="recordingStatus" role="status"></div>
+                                <audio id="audioPlayback" controls style="display:none;"></audio>
+                                <div class="recording-status dictation-status" id="nativeDictationStatus" role="status"></div>
                             </div>
-                            <div class="recording-actions">
-                                <button id="callRecordBtn" class="btn btn-record"><svg class="icon" aria-hidden="true"><use href="#i-player-record"></use></svg><span>Начать запись звонка</span></button>
+                        </div>
+
+                        <div class="mode-panel" id="uploadPanel" role="tabpanel" aria-labelledby="modeUpload" hidden data-panel="upload">
+                            <label class="visually-hidden" for="audioInput">Файлы</label>
+                            <div class="file-picker">
+                                <input type="file" id="audioInput" accept=".ogg,.oga,.opus,.mp3,.wav,.m4a,.aac,.flac,.webm,.mp4,.mov,.m4v,.avi,.mkv,.mka,.aiff,.aif,.caf,.txt,.md,text/plain" class="visually-hidden" />
+                                <button type="button" class="file-picker-button" id="audioBrowseBtn"><svg class="icon" aria-hidden="true"><use href="#i-file-upload"></use></svg>Выбрать файл</button>
+                                <div class="file-info" id="fileInfo">Файл не выбран</div>
+                                <div class="file-hint">или перетащите файл сюда<br>Аудио, видео (MP4, MOV, WebM…) или текст (TXT, MD)</div>
                             </div>
-                            <audio id="audioPlayback" controls style="display:none;"></audio>
-                            <details>
-                                <summary>Диктовка в буфер обмена</summary>
-                                <button id="nativeDictationBtn" class="btn btn-secondary" type="button">Начать диктовку</button>
-                            </details>
-                            <div class="recording-status dictation-status" id="nativeDictationStatus" role="status"></div>
+                        </div>
+
+                        <div class="mode-panel" id="textPanel" role="tabpanel" aria-labelledby="modeText" hidden data-panel="text">
+                            <label class="visually-hidden" for="textInput">Текст встречи</label>
+                            <textarea id="textInput" placeholder="Вставьте сюда текст встречи…" rows="10"></textarea>
                         </div>
                     </div>
-
-                    <div class="mode-panel" id="uploadPanel" role="tabpanel" aria-labelledby="modeUpload" hidden data-panel="upload">
-                        <label for="audioInput">Файлы</label>
-                        <div class="file-picker">
-                            <input type="file" id="audioInput" accept=".ogg,.oga,.opus,.mp3,.wav,.m4a,.aac,.flac,.webm,.mp4,.mov,.m4v,.avi,.mkv,.mka,.aiff,.aif,.caf,.txt,.md,text/plain" class="visually-hidden" />
-                            <button type="button" class="file-picker-button" id="audioBrowseBtn"><svg class="icon" aria-hidden="true"><use href="#i-file-upload"></use></svg>Выбрать файл</button>
-                            <div class="file-info" id="fileInfo">Файл не выбран</div>
-                            <div class="file-hint">или перетащите файл сюда<br>Аудио, видео (MP4, MOV, WebM…) или текст (TXT, MD)</div>
-                        </div>
-                    </div>
-
-                    <div class="mode-panel" id="textPanel" role="tabpanel" aria-labelledby="modeText" hidden data-panel="text">
-                        <label for="textInput">Текст встречи</label>
-                        <textarea id="textInput" placeholder="Вставьте сюда текст встречи…" rows="10"></textarea>
-                    </div>
-
-                    <section class="analysis-settings" aria-label="Параметры анализа">
-                        <div class="setting-group">
-                            <label for="analysisType">Тип анализа</label>
-                            <div class="custom-select" data-custom-select data-select-target="analysisType"><button type="button" class="custom-select-trigger" aria-haspopup="listbox" aria-expanded="false"><span class="custom-select-label">Произвольный</span></button><div class="custom-select-menu" role="listbox"><button type="button" class="custom-select-option is-selected" data-value="Arbitrary">Произвольный</button><button type="button" class="custom-select-option" data-value="OneOnOne">Встреча один на один</button></div></div>
-                            <!-- report-type-options --><select id="analysisType" class="visually-hidden" tabindex="-1" aria-hidden="true"><option value="Arbitrary">Произвольный</option><option value="OneOnOne">Встреча один на один</option></select><!-- /report-type-options -->
-                        </div>
-                    </section>
 
                     <section class="action-area" aria-label="Запуск анализа">
-                        <div class="action-row"><button type="button" id="analyzeBtn" class="btn btn-primary" disabled><svg class="icon" aria-hidden="true"><use href="#i-sparkles"></use></svg>Анализировать</button><button type="button" id="transcribeOnlyBtn" class="btn btn-quiet" hidden disabled>Только расшифровать</button><button type="button" id="clearBtn" class="btn btn-quiet">Очистить</button></div>
+                        <div class="action-row"><button type="button" id="analyzeBtn" class="btn btn-primary" disabled><svg class="icon" aria-hidden="true"><use href="#i-sparkles"></use></svg>Анализировать</button><button type="button" id="transcribeOnlyBtn" class="btn btn-quiet" hidden disabled>Только расшифровать</button><button type="button" id="stopWaitingBtn" class="btn btn-quiet" hidden>Прекратить ожидание</button><button type="button" id="clearBtn" class="btn btn-quiet">Очистить</button></div>
                     </section>
+                </div>
+
+                <div class="source-settings">
+                    <div class="setting-group">
+                        <label for="analysisType">Тип анализа</label>
+                        <!-- report-type-options --><select id="analysisType"><option value="Arbitrary">Произвольный</option><option value="OneOnOne">Встреча один на один</option><option value="TranscriptCleanup">Правка расшифровки</option></select><!-- /report-type-options -->
+                    </div>
                 </div>
             </section>
 
@@ -162,7 +131,7 @@
                     <div class="result-heading"><div><div class="result-title-row"><h2 id="resultTitle">Идёт анализ…</h2><button type="button" class="icon-button icon-button-small is-hidden" id="renameResultBtn" title="Переименовать" aria-label="Переименовать анализ"><svg class="icon" aria-hidden="true"><use href="#i-pencil"></use></svg></button></div><div class="result-model-meta" id="analysisMeta"></div></div></div>
                     <div class="analysis-warnings" id="analysisWarnings" style="display: none;" role="status"></div>
                     <div class="feed" id="resultFeed" role="log" aria-live="polite" aria-label="Ход анализа и ответы"></div>
-                    <div class="feed-input">
+                    <div class="feed-input" hidden>
                         <textarea id="chatInput" rows="1" placeholder="Задайте вопрос по отчёту…" aria-label="Вопрос по отчёту" disabled></textarea>
                         <button id="chatSendBtn" class="feed-send" type="button" aria-label="Отправить" title="Отправить (Enter)" disabled><svg class="icon" aria-hidden="true"><use href="#i-arrow-up"></use></svg></button>
                     </div>
@@ -171,6 +140,13 @@
 
         </div>
         </main>
+        <div class="gigaam-setup" id="gigaamSetup" hidden>
+            <div class="gigaam-setup-row">
+                <span id="gigaamSetupMessage" role="status"></span>
+                <button type="button" class="btn btn-quiet btn-small" id="retryGigaamSetup" hidden>Повторить загрузку</button>
+            </div>
+            <progress id="gigaamSetupProgress" aria-label="Скачивание модели GigaAM"></progress>
+        </div>
 
         <div hidden>
             <select id="lengthMode"><option value="Bullet">Буллиты</option><option value="Short">Коротко</option><option value="Medium" selected>Средне</option><option value="Long">Подробно</option></select>

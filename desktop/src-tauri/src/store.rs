@@ -130,6 +130,41 @@ impl Store {
                 [SEARCH_INDEX_VERSION],
             )?;
         }
+        let has_history_index: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='history_search')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_history_index {
+            conn.execute_batch(
+                "CREATE VIEW history_search_content AS
+                   SELECT id AS rowid, py_lower(coalesce(title,'') || char(10) ||
+                       coalesce(original_filename,'') || char(10) ||
+                       coalesce(nullif(analysis_result,''),transcription,'')) AS body
+                   FROM analysis_history;
+                 CREATE VIRTUAL TABLE history_search USING fts5(
+                   body, content='history_search_content', tokenize='trigram case_sensitive 1');
+                 CREATE TRIGGER history_search_insert AFTER INSERT ON analysis_history BEGIN
+                   INSERT INTO history_search(rowid,body)
+                   SELECT rowid,body FROM history_search_content WHERE rowid=new.id;
+                 END;
+                 CREATE TRIGGER history_search_delete BEFORE DELETE ON analysis_history BEGIN
+                   INSERT INTO history_search(history_search,rowid,body)
+                   SELECT 'delete',rowid,body FROM history_search_content WHERE rowid=old.id;
+                 END;
+                 CREATE TRIGGER history_search_before_update
+                 BEFORE UPDATE OF title,original_filename,analysis_result,transcription ON analysis_history BEGIN
+                   INSERT INTO history_search(history_search,rowid,body)
+                   SELECT 'delete',rowid,body FROM history_search_content WHERE rowid=old.id;
+                 END;
+                 CREATE TRIGGER history_search_after_update
+                 AFTER UPDATE OF title,original_filename,analysis_result,transcription ON analysis_history BEGIN
+                   INSERT INTO history_search(rowid,body)
+                   SELECT rowid,body FROM history_search_content WHERE rowid=new.id;
+                 END;
+                 INSERT INTO history_search(history_search) VALUES ('rebuild');",
+            )?;
+        }
         conn.commit()
     }
     /// Searches every transcript, including records saved before segments existed.
@@ -155,7 +190,7 @@ impl Store {
              FROM transcript_search s
              JOIN analysis_history h ON h.id = s.analysis_id
              WHERE transcript_search MATCH ?1
-             ORDER BY h.timestamp DESC, s.analysis_id DESC, bm25(transcript_search), s.start_ms, s.segment_idx
+             ORDER BY s.analysis_id DESC, bm25(transcript_search), s.start_ms, s.segment_idx
              LIMIT ?3 OFFSET ?4",
             params![match_query, SEARCH_SNIPPET_TOKENS, limit, offset],
         )
@@ -168,7 +203,16 @@ impl Store {
     ) -> rusqlite::Result<Vec<Value>> {
         let conn = self.connect()?;
         let needle = query.unwrap_or("").trim().to_lowercase();
-        rows(&conn, "SELECT id,timestamp,analysis_type,analysis_type_label,length_mode,title,substr(coalesce(nullif(analysis_result,''),transcription),1,200) AS preview,analysis_result='' AS transcription_only,model_used,original_filename,transcription_requested_mode,transcription_used_mode,transcription_engine,transcription_elapsed_seconds,transcription_cost_usd,transcription_fallback_reason,analysis_model_requested,analysis_model_used,analysis_model_fallback_reason,speaker_attribution,diarization_status,diarization_failure_reason,diarization_model,diarization_speakers,diarization_elapsed_seconds,diarization_backend,gigaam_backend,transcription_models_used,report_word_count,report_was_compressed,report_was_truncated FROM analysis_history WHERE (?1='' OR instr(py_lower(coalesce(title,'') || char(10) || coalesce(original_filename,'') || char(10) || coalesce(nullif(analysis_result,''),transcription,'')),?1)>0) ORDER BY timestamp DESC,id DESC LIMIT ?2 OFFSET ?3", params![needle,limit,offset])
+        let (filter, needle) = if needle.is_empty() {
+            ("?1 = ''", needle)
+        } else if needle.chars().nth(2).is_some() && !needle.contains('\0') {
+            ("id IN (SELECT rowid FROM history_search WHERE history_search MATCH ?1)",
+                format!("\"{}\"", needle.replace('"', "\"\"")))
+        } else {
+            // Trigrams cannot match fewer than three characters.
+            ("id IN (SELECT rowid FROM history_search_content WHERE instr(body,?1)>0)", needle)
+        };
+        rows(&conn, &format!("SELECT id,timestamp,analysis_type,analysis_type_label,length_mode,title,substr(coalesce(nullif(analysis_result,''),transcription),1,200) AS preview,analysis_result='' AS transcription_only,model_used,original_filename,transcription_requested_mode,transcription_used_mode,transcription_engine,transcription_elapsed_seconds,transcription_cost_usd,transcription_fallback_reason,analysis_model_requested,analysis_model_used,analysis_model_fallback_reason,speaker_attribution,diarization_status,diarization_failure_reason,diarization_model,diarization_speakers,diarization_elapsed_seconds,diarization_backend,gigaam_backend,transcription_models_used,report_word_count,report_was_compressed,report_was_truncated FROM analysis_history WHERE {filter} ORDER BY id DESC LIMIT ?2 OFFSET ?3"), params![needle,limit,offset])
     }
     pub fn get_analysis(&self, id: i64) -> rusqlite::Result<Option<Value>> {
         one(
@@ -572,6 +616,33 @@ mod tests {
         assert!(store.delete_analysis(id).unwrap());
         assert!(store.get_chat_history(id, 50).unwrap().is_empty());
         assert!(store.get_variant(id, "summary", None).unwrap().is_none());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn history_substring_index_tracks_titles_and_deletions() {
+        let (store, path) = test_store("history-substrings");
+        let id = store.save_analysis_with_segments(
+            &json!({
+                "analysis_type":"Arbitrary", "length_mode":"Medium",
+                "analysis_result":"Отчёт про выпуск «Сводки» и \"Пробу\"",
+                "original_filename":"weekly.wav"
+            }),
+            &[],
+        ).unwrap();
+        let find = |q| store.get_history(20, 0, Some(q)).unwrap();
+        assert_eq!(find("ВОДКИ")[0]["id"], id);
+        assert_eq!(find("\"ПРОБУ\"").len(), 1);
+        assert_eq!(find("ав").len(), 0);
+        assert_eq!(find("ый").len(), 0);
+
+        store.rename_analysis(id, Some("Мой новый заголовок")).unwrap();
+        assert_eq!(find("НОВЫЙ").len(), 1);
+        assert_eq!(find("ый").len(), 1);
+        store.rename_analysis(id, None).unwrap();
+        assert!(find("НОВЫЙ").is_empty());
+        store.delete_analysis(id).unwrap();
+        assert!(find("weekly").is_empty());
         let _ = std::fs::remove_file(path);
     }
 

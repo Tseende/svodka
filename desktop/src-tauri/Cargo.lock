@@ -3259,6 +3259,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tempfile",
  "tokio",
+ "tokio-util",
  "tower-http",
  "uuid",
  "windows 0.62.2",

@@ -15,6 +15,7 @@
     const TYPE_LABELS = {
         Arbitrary: 'Произвольный',
         OneOnOne: 'Встреча один на один',
+        TranscriptCleanup: 'Правка расшифровки',
         Planned: 'Плановый',
         PlannedV2: 'Плановый 2.0',
         Reverse: 'Подготовка к встрече',

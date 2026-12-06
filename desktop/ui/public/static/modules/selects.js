@@ -1,148 +1,193 @@
-// ===== selects — функции 873–1008, 1422 (строки исходника) =====
+function closeCustomSelect(wrapper) {
+    wrapper.classList.remove('is-open', 'open-up');
+    wrapper.querySelector('.custom-select-trigger').setAttribute('aria-expanded', 'false');
+}
+
 function closeAllCustomSelects() {
-    document.querySelectorAll('.custom-select').forEach(wrapper => {
-        wrapper.classList.remove('is-open');
-        wrapper.classList.remove('open-up');
-        const trigger = wrapper.querySelector('.custom-select-trigger');
-        if (trigger) {
-            trigger.setAttribute('aria-expanded', 'false');
-        }
-    });
+    document.querySelectorAll('.custom-select.is-open').forEach(closeCustomSelect);
 }
 
-function syncCustomSelect(wrapper) {
-    const selectId = wrapper?.dataset?.selectTarget;
-    const select = selectId ? document.getElementById(selectId) : null;
-    const triggerLabel = wrapper?.querySelector('.custom-select-label');
-    const options = wrapper ? Array.from(wrapper.querySelectorAll('.custom-select-option')) : [];
+function syncCustomSelect(select) {
+    const wrapper = select.closest('.custom-select');
+    if (!wrapper) return;
 
-    if (!select || !triggerLabel) {
-        return;
-    }
-
-    const selectedOption = select.options[select.selectedIndex];
-    triggerLabel.textContent = selectedOption ? selectedOption.textContent.trim() : '';
+    const trigger = wrapper.querySelector('.custom-select-trigger');
+    const triggerLabel = trigger.querySelector('.custom-select-label');
+    const selected = select.selectedOptions[0];
+    const label = selected?.text.trim() || '';
+    triggerLabel.textContent = label;
+    triggerLabel.title = label;
+    trigger.disabled = select.disabled || !wrapper.querySelector('.custom-select-option:not([hidden]):not([disabled])');
     const icon = wrapper.querySelector('.model-select-icon');
-    if (icon) {
-        icon.replaceChildren(...(selectedOption ? [modelIcon(selectedOption.value)] : []));
-        icon.parentElement.disabled = !selectedOption;
-        triggerLabel.title = triggerLabel.textContent;
-    }
+    if (icon) icon.replaceChildren(...(selected?.value ? [modelIcon(selected.value)] : []));
 
-    options.forEach(option => {
-        const isSelected = option.dataset.value === select.value;
+    for (const option of wrapper.querySelectorAll('.custom-select-option')) {
+        const isSelected = option.dataset.value === selected?.value;
         option.classList.toggle('is-selected', isSelected);
-        option.tabIndex = -1;
-        option.setAttribute('role', 'option');
-        option.setAttribute('aria-selected', isSelected ? 'true' : 'false');
-    });
+        option.setAttribute('aria-selected', String(isSelected));
+    }
 }
 
-function positionCustomSelectMenu(wrapper) {
-    if (!wrapper) {
-        return;
-    }
+function renderCustomSelectOptions(select) {
+    const wrapper = select.closest('.custom-select');
+    if (!wrapper) return;
 
     const menu = wrapper.querySelector('.custom-select-menu');
-    if (!menu) {
-        return;
-    }
+    const restoreFocus = menu.contains(document.activeElement);
+    const withIcons = select.hasAttribute('data-model-select');
+    closeCustomSelect(wrapper);
+    menu.replaceChildren(...Array.from(select.options, option => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'custom-select-option';
+        button.dataset.value = option.value;
+        button.hidden = option.hidden;
+        button.disabled = option.disabled;
+        button.tabIndex = -1;
+        button.setAttribute('role', 'option');
+        if (withIcons) button.append(modelIcon(option.value));
+        if (option.dataset.description) {
+            const copy = document.createElement('span');
+            const description = document.createElement('small');
+            description.className = 'custom-select-option-description';
+            description.textContent = option.dataset.description;
+            copy.append(option.text, description);
+            button.append(copy);
+        } else {
+            button.append(option.text);
+        }
+        return button;
+    }));
+    syncCustomSelect(select);
+    if (restoreFocus) wrapper.querySelector('.custom-select-trigger').focus({ preventScroll: true });
+}
 
-    wrapper.classList.remove('open-up');
-
-    const rect = wrapper.getBoundingClientRect();
-    const menuHeight = menu.scrollHeight || 0;
-    const viewportHeight = window.innerHeight || document.documentElement.clientHeight;
-    const spaceBelow = viewportHeight - rect.bottom;
-    const spaceAbove = rect.top;
-    const requiredHeight = menuHeight + 16;
-
-    if (spaceBelow < requiredHeight && spaceAbove > spaceBelow) {
-        wrapper.classList.add('open-up');
-    }
+function positionCustomSelectMenu(wrapper, menu) {
+    const bounds = wrapper.getBoundingClientRect();
+    const scrollArea = wrapper.closest('.settings-content,.app-main-content')?.getBoundingClientRect();
+    const spaceBelow = Math.min(window.innerHeight, scrollArea?.bottom ?? Infinity) - bounds.bottom;
+    const spaceAbove = bounds.top - Math.max(0, scrollArea?.top ?? 0);
+    const openUp = spaceBelow < Math.min(menu.scrollHeight, 300) + 8 && spaceAbove > spaceBelow;
+    wrapper.classList.toggle('open-up', openUp);
+    menu.style.setProperty('--select-menu-height', `${Math.max(0, Math.min(300, (openUp ? spaceAbove : spaceBelow) - 8))}px`);
 }
 
 function initCustomSelects() {
-    document.querySelectorAll('.custom-select').forEach(wrapper => {
-        const selectId = wrapper.dataset.selectTarget;
-        const select = document.getElementById(selectId);
+    for (const select of document.querySelectorAll('select')) {
+        const label = select.labels[0];
+        if (!select.id || !label) continue;
+
+        const withIcons = select.hasAttribute('data-model-select');
+        const wrapper = document.createElement('div');
+        wrapper.className = withIcons ? 'custom-select model-select' : 'custom-select';
+        wrapper.innerHTML = `
+            <button type="button" class="custom-select-trigger" aria-haspopup="listbox" aria-expanded="false">
+                ${withIcons ? '<span class="model-select-icon" aria-hidden="true"></span>' : ''}
+                <span class="custom-select-label"></span>
+            </button>
+            <div class="custom-select-menu" role="listbox"></div>
+        `;
+        select.before(wrapper);
+        wrapper.appendChild(select);
+        select.hidden = true;
+
         const trigger = wrapper.querySelector('.custom-select-trigger');
+        const valueLabel = trigger.querySelector('.custom-select-label');
         const menu = wrapper.querySelector('.custom-select-menu');
+        trigger.id = `${select.id}Button`;
+        valueLabel.id = `${select.id}Value`;
+        menu.id = `${select.id}Options`;
+        label.id ||= `${select.id}Label`;
+        label.htmlFor = trigger.id;
+        trigger.setAttribute('aria-labelledby', `${label.id} ${valueLabel.id}`);
+        trigger.setAttribute('aria-controls', menu.id);
+        menu.setAttribute('aria-labelledby', label.id);
+        const description = select.getAttribute('aria-describedby');
+        if (description) trigger.setAttribute('aria-describedby', description);
 
-        if (!select || !trigger || !menu) {
-            return;
-        }
-
-        const refresh = () => syncCustomSelect(wrapper);
-        const visibleOptions = () => Array.from(menu.querySelectorAll('.custom-select-option:not([hidden])'));
+        const enabledOptions = () => [...menu.querySelectorAll('.custom-select-option:not([hidden]):not(:disabled)')];
+        let search = '';
+        let lastSearch = 0;
 
         function openMenu() {
+            if (trigger.matches(':disabled')) return;
             closeAllCustomSelects();
+            search = '';
             wrapper.classList.add('is-open');
             trigger.setAttribute('aria-expanded', 'true');
-            positionCustomSelectMenu(wrapper);
-            const options = visibleOptions();
+            positionCustomSelectMenu(wrapper, menu);
+            const options = enabledOptions();
             const option = options.find(item => item.dataset.value === select.value) || options[0];
             option?.focus({ preventScroll: true });
             if (option) menu.scrollTop = Math.max(0, option.offsetTop - menu.clientHeight + option.offsetHeight);
         }
 
-        trigger.addEventListener('click', (event) => {
-            event.preventDefault();
+        trigger.addEventListener('click', event => {
             event.stopPropagation();
-            if (wrapper.classList.contains('is-open')) closeAllCustomSelects();
+            if (wrapper.classList.contains('is-open')) closeCustomSelect(wrapper);
             else openMenu();
         });
 
-        menu.addEventListener('click', (event) => {
+        menu.addEventListener('click', event => {
             const option = event.target.closest('.custom-select-option');
-            if (!option || option.hidden) return;
-            event.preventDefault();
+            if (!option || option.hidden || option.disabled || trigger.matches(':disabled')) return;
             event.stopPropagation();
-
-            select.value = option.dataset.value;
-            select.dispatchEvent(new Event('change', { bubbles: true }));
+            closeCustomSelect(wrapper);
+            if (select.value !== option.dataset.value) {
+                select.value = option.dataset.value;
+                select.dispatchEvent(new Event('input', { bubbles: true }));
+                select.dispatchEvent(new Event('change', { bubbles: true }));
+                syncCustomSelect(select);
+            }
             trigger.focus({ preventScroll: true });
-            closeAllCustomSelects();
         });
 
-        wrapper.addEventListener('keydown', (event) => {
+        wrapper.addEventListener('keydown', event => {
             const { key } = event;
             const open = wrapper.classList.contains('is-open');
             if (!open && (key === 'ArrowDown' || key === 'ArrowUp')) {
                 event.preventDefault();
                 openMenu();
-            } else if (open && key === 'Escape') {
+                return;
+            }
+            if (!open) return;
+            if (key === 'Escape') {
                 event.preventDefault();
+                event.stopPropagation();
+                closeCustomSelect(wrapper);
                 trigger.focus({ preventScroll: true });
-                closeAllCustomSelects();
-            } else if (open && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(key)) {
+                return;
+            }
+
+            const options = enabledOptions();
+            const index = options.indexOf(document.activeElement);
+            if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(key)) {
                 event.preventDefault();
-                const options = visibleOptions();
-                const index = options.indexOf(document.activeElement);
                 const step = key === 'ArrowDown' ? 1 : -1;
                 const next = key === 'Home' ? 0 : key === 'End' ? options.length - 1 : index + step;
                 options[Math.max(0, Math.min(next, options.length - 1))]?.focus();
+            } else if (key.length === 1 && key !== ' ' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+                event.preventDefault();
+                const now = performance.now();
+                const letter = key.toLocaleLowerCase();
+                search = now - lastSearch > 650 || search === letter ? letter : search + letter;
+                lastSearch = now;
+                const start = index + (search.length === 1 ? 1 : 0);
+                const ordered = [...options.slice(Math.max(start, 0)), ...options.slice(0, Math.max(start, 0))];
+                ordered.find(option => option.textContent.trim().toLocaleLowerCase().startsWith(search))?.focus();
             }
         });
 
-        wrapper.addEventListener('focusout', (event) => {
-            if (wrapper.classList.contains('is-open') && event.relatedTarget && !wrapper.contains(event.relatedTarget)) {
-                closeAllCustomSelects();
-            }
+        wrapper.addEventListener('focusout', event => {
+            if (event.relatedTarget && !wrapper.contains(event.relatedTarget)) closeCustomSelect(wrapper);
         });
-
-        select.addEventListener('change', refresh);
-        refresh();
-    });
+        renderCustomSelectOptions(select);
+    }
 
     document.addEventListener('click', closeAllCustomSelects);
-
     window.addEventListener('resize', () => {
-        const openWrapper = document.querySelector('.custom-select.is-open');
-        if (openWrapper) {
-            positionCustomSelectMenu(openWrapper);
-        }
+        const wrapper = document.querySelector('.custom-select.is-open');
+        if (wrapper) positionCustomSelectMenu(wrapper, wrapper.querySelector('.custom-select-menu'));
     });
 }
 
@@ -158,7 +203,6 @@ function getSelectLabel(select, value) {
 function initReportTypeVisibility(select) {
     const container = document.getElementById('reportTypeOptions');
     const showAll = document.getElementById('showAllReportTypes');
-    const wrapper = document.querySelector('[data-select-target="analysisType"]');
     let inputs = [];
     let savedHidden = new Set();
 
@@ -172,12 +216,7 @@ function initReportTypeVisibility(select) {
             option.disabled = option.hidden;
         });
         if (visible.length && !shown.has(select.value)) select.value = visible[0].value;
-        if (wrapper) {
-            wrapper.querySelectorAll('.custom-select-option').forEach(button => {
-                button.hidden = !shown.has(button.dataset.value);
-            });
-            syncCustomSelect(wrapper);
-        }
+        renderCustomSelectOptions(select);
         inputs.forEach(input => {
             input.checked = shown.has(input.value);
             input.disabled = input.checked && shown.size === 1;
@@ -196,13 +235,20 @@ function initReportTypeVisibility(select) {
             inputs = [];
             const labels = Array.from(select.options, option => {
                 const label = document.createElement('label');
-                label.className = 'switch-row';
+                label.className = 'report-type-option';
                 const input = document.createElement('input');
                 input.type = 'checkbox';
                 input.value = option.value;
+                input.setAttribute('role', 'switch');
                 const name = document.createElement('span');
                 name.textContent = option.text;
-                label.append(input, name);
+                const control = document.createElement('span');
+                control.className = 'settings-switch';
+                const track = document.createElement('span');
+                track.className = 'settings-switch-track';
+                track.setAttribute('aria-hidden', 'true');
+                control.append(input, track);
+                label.append(name, control);
                 inputs.push(input);
                 return label;
             });
