@@ -18,10 +18,16 @@ jobs:
         include:
           - os: macos-latest
             bundle: dmg
-            artifact: '*.dmg'
+            artifact: svodka-macos-arm64
+            pattern: '*.dmg'
+          - os: macos-15-intel
+            bundle: dmg
+            artifact: svodka-macos-intel
+            pattern: '*.dmg'
           - os: windows-latest
             bundle: nsis
-            artifact: '*.exe'
+            artifact: svodka-nsis
+            pattern: '*.exe'
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -47,6 +53,6 @@ jobs:
           RUSTUP_TOOLCHAIN: stable
       - uses: actions/upload-artifact@v4
         with:
-          name: svodka-${{ matrix.bundle }}
-          path: desktop/src-tauri/target/release/bundle/${{ matrix.bundle }}/${{ matrix.artifact }}
+          name: ${{ matrix.artifact }}
+          path: desktop/src-tauri/target/release/bundle/${{ matrix.bundle }}/${{ matrix.pattern }}
           if-no-files-found: error
