@@ -4,7 +4,9 @@ svodka uses Tauri 2, a Rust backend and a statically exported Next.js UI. Instal
 
 ## Run from source
 
-From the repository root:
+On macOS, install the Xcode command line tools and `pkgconf` (`brew install pkgconf`). On Windows, install [MSYS2](https://www.msys2.org/) and run `pacman -S --needed make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf` in its UCRT64 terminal. Set `OPENSPEEK_MSYS2_ROOT` if MSYS2 is installed outside `C:\msys64`.
+
+Run these commands from the repository root:
 
 ```sh
 npm ci --prefix desktop
@@ -13,7 +15,7 @@ npm --prefix desktop run prepare-runtime
 npm --prefix desktop run dev
 ```
 
-The runtime preparation step stages FFmpeg, ONNX Runtime and NVIDIA NeMo-Speech.cpp for the current OS and architecture. Set `OPENSPEEK_DATA_DIR` to an isolated data directory for development. `RMBOT_FFMPEG_PATH`, `ORT_DYLIB_PATH` and `OPENSPEEK_NEMO_SPEECH_PATH` can override the native library and executable paths.
+Runtime preparation builds FFmpeg and LAME from pinned sources and stages ONNX Runtime and NVIDIA NeMo-Speech.cpp for the current OS and architecture. Packaged apps include the FFmpeg and LAME sources, license texts and build script. Set `OPENSPEEK_DATA_DIR` to an isolated data directory for development. At launch, `RMBOT_FFMPEG_PATH`, `ORT_DYLIB_PATH` and `OPENSPEEK_NEMO_SPEECH_PATH` can override the bundled paths.
 
 In local transcription mode, svodka prepares GigaAM v4 on startup and then downloads the speaker model in the background. Once cached, both work offline. Audio and video imports are transcribed from the first audio stream. Reports and chat use the OpenRouter or DeepSeek connection configured in Settings. Cloud transcription uses OpenRouter and falls back to local GigaAM if both Whisper models fail.
 

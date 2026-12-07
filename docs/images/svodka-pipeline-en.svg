@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="en" viewBox="0 0 1120 628" role="img" aria-labelledby="pipeline-en-t pipeline-en-d">
+<title id="pipeline-en-t">How recordings move through Svodka</title><desc id="pipeline-en-d">Audio goes through FFmpeg and on-device speech models. A transcript can be saved locally or sent as text to a report provider.</desc>
+<defs>
+<marker id="pipeline-en-blue" markerWidth="8" markerHeight="7" viewBox="0 0 8 7" refX="8" refY="3.5" orient="auto"><path d="M 0 0 L 8 3.5 L 0 7 Z" fill="#315D9D"/></marker>
+<marker id="pipeline-en-rust" markerWidth="8" markerHeight="7" viewBox="0 0 8 7" refX="8" refY="3.5" orient="auto"><path d="M 0 0 L 8 3.5 L 0 7 Z" fill="#AA4528"/></marker>
+<marker id="pipeline-en-muted" markerWidth="8" markerHeight="7" viewBox="0 0 8 7" refX="8" refY="3.5" orient="auto"><path d="M 0 0 L 8 3.5 L 0 7 Z" fill="#4B5872"/></marker>
+</defs>
+<rect x="0" y="0" width="1120" height="628" rx="0" fill="#F8F9FB" stroke="none"/>
+<path d="M 40 128 H 1080" fill="none" stroke="#D2D7E1" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="40" y="36" font-family="Arial, Liberation Sans, sans-serif" font-size="12" font-weight="700" fill="#4B5872" text-anchor="start" letter-spacing="2">SVODKA  /  01 · DATA FLOW</text>
+<text x="40" y="79" font-family="Arial, Liberation Sans, sans-serif" font-size="38" font-weight="700" fill="#202537" text-anchor="start" letter-spacing="-0.7">How recordings move through Svodka</text>
+<text x="40" y="108" font-family="Arial, Liberation Sans, sans-serif" font-size="16" font-weight="400" fill="#4B5872" text-anchor="start" letter-spacing="0">Local transcription by default in this workflow; cloud reports on request.</text>
+<rect x="40" y="166" width="196" height="354" rx="10" fill="#F0F2F5" stroke="#D2D7E1"/>
+<rect x="52" y="158" width="116" height="17" rx="0" fill="#F8F9FB" stroke="none"/>
+<text x="55" y="170" font-family="DejaVu Sans Mono, Liberation Mono, monospace" font-size="10.5" font-weight="600" fill="#4B5872" text-anchor="start" letter-spacing="1.1">SOURCES</text>
+<rect x="264" y="166" width="464" height="354" rx="10" fill="#F0F2F5" stroke="#D2D7E1"/>
+<rect x="276" y="158" width="146" height="17" rx="0" fill="#F8F9FB" stroke="none"/>
+<text x="279" y="170" font-family="DejaVu Sans Mono, Liberation Mono, monospace" font-size="10.5" font-weight="600" fill="#4B5872" text-anchor="start" letter-spacing="1.1">ON-DEVICE PROCESSING</text>
+<rect x="760" y="166" width="320" height="354" rx="10" fill="#F0F2F5" stroke="#D2D7E1"/>
+<rect x="772" y="158" width="146" height="17" rx="0" fill="#F8F9FB" stroke="none"/>
+<text x="775" y="170" font-family="DejaVu Sans Mono, Liberation Mono, monospace" font-size="10.5" font-weight="600" fill="#4B5872" text-anchor="start" letter-spacing="1.1">OUTPUTS</text>
+<path d="M 220 257 H 234 Q 242 257 242 265 V 302 Q 242 310 250 310 H 288" fill="none" stroke="#315D9D" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#pipeline-en-blue)"/>
+<path d="M 220 369 H 244 Q 252 369 252 361 V 338 Q 252 330 260 330 H 288" fill="none" stroke="#315D9D" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#pipeline-en-blue)"/>
+<path d="M 452 308 H 480 Q 488 308 488 300 V 260 Q 488 252 496 252 H 536" fill="none" stroke="#315D9D" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#pipeline-en-blue)"/>
+<path d="M 452 336 H 496 Q 504 336 504 344 V 404 Q 504 412 512 412 H 536" fill="none" stroke="#315D9D" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#pipeline-en-blue)"/>
+<path d="M 712 252 H 740 Q 748 252 748 260 V 298 Q 748 306 756 306 H 792" fill="none" stroke="#315D9D" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#pipeline-en-blue)"/>
+<path d="M 712 412 H 752 Q 760 412 760 404 V 346 Q 760 338 768 338 H 792" fill="none" stroke="#315D9D" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#pipeline-en-blue)"/>
+<path d="M 912 284 V 254" fill="none" stroke="#315D9D" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#pipeline-en-blue)"/>
+<path d="M 912 360 V 418" fill="none" stroke="#315D9D" stroke-width="1.55" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#pipeline-en-blue)" stroke-dasharray="5 5"/>
+<rect x="56" y="224" width="164" height="64" rx="7" fill="#FFFFFF" stroke="#4B5872"/>
+<text x="70" y="252" font-family="Arial, Liberation Sans, sans-serif" font-size="16" font-weight="700" fill="#202537" text-anchor="start" letter-spacing="0">Call recording</text>
+<text x="70" y="273" font-family="DejaVu Sans Mono, Liberation Mono, monospace" font-size="11.5" font-weight="400" fill="#4B5872" text-anchor="start" letter-spacing="0">MIC / SYSTEM AUDIO</text>
+<rect x="56" y="336" width="164" height="64" rx="7" fill="#FFFFFF" stroke="#4B5872"/>
+<text x="70" y="364" font-family="Arial, Liberation Sans, sans-serif" font-size="16" font-weight="700" fill="#202537" text-anchor="start" letter-spacing="0">Audio or video</text>
+<text x="70" y="385" font-family="DejaVu Sans Mono, Liberation Mono, monospace" font-size="11.5" font-weight="400" fill="#4B5872" text-anchor="start" letter-spacing="0">WAV · MP3 · MP4</text>
+<rect x="288" y="280" width="164" height="80" rx="7" fill="#FFFFFF" stroke="#4B5872"/>
+<text x="302" y="308" font-family="Arial, Liberation Sans, sans-serif" font-size="16" font-weight="700" fill="#202537" text-anchor="start" letter-spacing="0">Prepare audio</text>
+<text x="302" y="329" font-family="DejaVu Sans Mono, Liberation Mono, monospace" font-size="11.5" font-weight="400" fill="#4B5872" text-anchor="start" letter-spacing="0">FFmpeg</text>
+<rect x="536" y="216" width="176" height="72" rx="7" fill="#F9ECE7" stroke="#AA4528"/>
+<text x="550" y="244" font-family="Arial, Liberation Sans, sans-serif" font-size="16" font-weight="700" fill="#202537" text-anchor="start" letter-spacing="0">Speech → text</text>
+<text x="550" y="265" font-family="DejaVu Sans Mono, Liberation Mono, monospace" font-size="11.5" font-weight="400" fill="#AA4528" text-anchor="start" letter-spacing="0">GigaAM v4</text>
+<rect x="536" y="376" width="176" height="72" rx="7" fill="#FFFFFF" stroke="#4B5872"/>
+<text x="550" y="404" font-family="Arial, Liberation Sans, sans-serif" font-size="16" font-weight="700" fill="#202537" text-anchor="start" letter-spacing="0">Speaker separation</text>
+<text x="550" y="425" font-family="DejaVu Sans Mono, Liberation Mono, monospace" font-size="11.5" font-weight="400" fill="#4B5872" text-anchor="start" letter-spacing="0">Nemotron 3</text>
+<text x="550" y="439" font-family="Arial, Liberation Sans, sans-serif" font-size="11" font-weight="400" fill="#4B5872" text-anchor="start" letter-spacing="0">When needed</text>
+<rect x="792" y="190" width="240" height="64" rx="7" fill="#FFFFFF" stroke="#4B5872"/>
+<text x="806" y="218" font-family="Arial, Liberation Sans, sans-serif" font-size="16" font-weight="700" fill="#202537" text-anchor="start" letter-spacing="0">History and export</text>
+<text x="806" y="239" font-family="DejaVu Sans Mono, Liberation Mono, monospace" font-size="11.5" font-weight="400" fill="#4B5872" text-anchor="start" letter-spacing="0">SQLite · TXT · SRT / VTT</text>
+<rect x="792" y="284" width="240" height="76" rx="7" fill="#FFFFFF" stroke="#4B5872"/>
+<text x="806" y="312" font-family="Arial, Liberation Sans, sans-serif" font-size="16" font-weight="700" fill="#202537" text-anchor="start" letter-spacing="0">Transcript</text>
+<text x="806" y="333" font-family="DejaVu Sans Mono, Liberation Mono, monospace" font-size="11.5" font-weight="400" fill="#4B5872" text-anchor="start" letter-spacing="0">TEXT · TIMESTAMPS</text>
+<rect x="792" y="418" width="240" height="68" rx="7" fill="#FFFFFF" stroke="#315D9D" stroke-dasharray="6 4"/>
+<text x="806" y="446" font-family="Arial, Liberation Sans, sans-serif" font-size="16" font-weight="700" fill="#202537" text-anchor="start" letter-spacing="0">Cloud report and chat</text>
+<text x="806" y="467" font-family="DejaVu Sans Mono, Liberation Mono, monospace" font-size="11.5" font-weight="400" fill="#4B5872" text-anchor="start" letter-spacing="0">OpenRouter / DeepSeek</text>
+<text x="928" y="394" font-family="DejaVu Sans Mono, Liberation Mono, monospace" font-size="10" font-weight="600" fill="#315D9D" text-anchor="start" letter-spacing="0.7">TEXT ONLY</text>
+<text x="40" y="550" font-family="Arial, Liberation Sans, sans-serif" font-size="13" font-weight="400" fill="#4B5872" text-anchor="start" letter-spacing="0">Local transcription path; the optional cloud recognition path is not shown.</text>
+<path d="M 40 575 H 1080" fill="none" stroke="#D2D7E1" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="40" y="603" font-family="Arial, Liberation Sans, sans-serif" font-size="13" font-weight="400" fill="#4B5872" text-anchor="start" letter-spacing="0">Solid: on-device flow. Dashed: text sent to the cloud.</text>
+</svg>

@@ -1,4 +1,53 @@
+const selectOpeningAnimations = new WeakMap();
+
+function animateCustomSelectOpening(menu, openUp) {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+
+    // Dynamic Menu uses separate springs for the width, height and options.
+    const springs = [[320, 26], [240, 22], [260, 22]].map(([stiffness, damping]) => ({
+        stiffness, damping, value: 0, target: 1, velocity: 0, precision: 0.001,
+    }));
+    const panelFrames = [];
+    const optionFrames = [];
+    const clamp = value => Math.max(0, Math.min(1, value));
+    const direction = openUp ? -1 : 1;
+    const frameInterval = 1000 / 60;
+
+    function addFrame() {
+        const [width, height, option] = springs.map(spring => spring.value);
+        const horizontal = (1 - clamp(width)) * 25;
+        const vertical = (1 - clamp(height)) * 100;
+        panelFrames.push({
+            clipPath: `inset(${openUp ? vertical : 0}% ${horizontal}% ${openUp ? 0 : vertical}% ${horizontal}% round var(--radius-surface))`,
+            transform: `translateY(${direction * (height - 1) * 4}px)`,
+        });
+        optionFrames.push({
+            opacity: clamp(option),
+            transform: `translateY(${direction * (1 - option) * 18}px)`,
+        });
+    }
+
+    addFrame();
+    for (let frame = 0; frame < 60; frame += 1) {
+        const settled = springs.map(spring => advanceSpring(spring, frameInterval / 1000));
+        addFrame();
+        if (settled.every(Boolean)) break;
+    }
+
+    const duration = (panelFrames.length - 1) * frameInterval;
+    const animations = [menu.animate(panelFrames, { duration })];
+    [...menu.querySelectorAll('.custom-select-option:not([hidden])')].forEach((option, index) => {
+        animations.push(option.animate(optionFrames, {
+            duration, delay: 80 + Math.min(index, 4) * 50, fill: 'backwards',
+        }));
+    });
+    selectOpeningAnimations.set(menu, animations);
+}
+
 function closeCustomSelect(wrapper) {
+    const menu = wrapper.querySelector('.custom-select-menu');
+    selectOpeningAnimations.get(menu)?.forEach(animation => animation.cancel());
+    selectOpeningAnimations.delete(menu);
     wrapper.classList.remove('is-open', 'open-up');
     wrapper.querySelector('.custom-select-trigger').setAttribute('aria-expanded', 'false');
 }
@@ -120,6 +169,7 @@ function initCustomSelects() {
             const option = options.find(item => item.dataset.value === select.value) || options[0];
             option?.focus({ preventScroll: true });
             if (option) menu.scrollTop = Math.max(0, option.offsetTop - menu.clientHeight + option.offsetHeight);
+            animateCustomSelectOpening(menu, wrapper.classList.contains('open-up'));
         }
 
         trigger.addEventListener('click', event => {
@@ -204,9 +254,10 @@ function initReportTypeVisibility(select) {
     const container = document.getElementById('reportTypeOptions');
     const showAll = document.getElementById('showAllReportTypes');
     let inputs = [];
+    const switchSetters = new WeakMap();
     let savedHidden = new Set();
 
-    function applyVisibility(hidden) {
+    function applyVisibility(hidden, animate = true) {
         const options = Array.from(select.options);
         const visible = options.filter(option => !hidden.has(option.value));
         if (!visible.length && options.length) visible.push(...options);
@@ -218,7 +269,7 @@ function initReportTypeVisibility(select) {
         if (visible.length && !shown.has(select.value)) select.value = visible[0].value;
         renderCustomSelectOptions(select);
         inputs.forEach(input => {
-            input.checked = shown.has(input.value);
+            switchSetters.get(input)(shown.has(input.value), animate);
             input.disabled = input.checked && shown.size === 1;
         });
         if (showAll) showAll.disabled = options.every(option => shown.has(option.value));
@@ -248,6 +299,7 @@ function initReportTypeVisibility(select) {
                 track.className = 'settings-switch-track';
                 track.setAttribute('aria-hidden', 'true');
                 control.append(input, track);
+                switchSetters.set(input, initSettingsSwitch(input));
                 const row = document.createElement('div');
                 row.className = 'report-type-option';
                 label.className = 'report-type-toggle';
@@ -293,7 +345,7 @@ function initReportTypeVisibility(select) {
             if (Array.isArray(saved)) hidden = saved;
         } catch (_) {}
         savedHidden = new Set(hidden);
-        applyVisibility(savedHidden);
+        applyVisibility(savedHidden, false);
     }
 
     container?.addEventListener('change', () => {

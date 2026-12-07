@@ -12,7 +12,7 @@ type DesktopWindow = Window & {
   __openSpeekInvoke?: typeof invoke;
   __openSpeekReportTemplatesChanged?: () => Promise<void>;
 };
-const scripts = ['preferences-migration.js','history-utils.js','spring.js','vendor/marked.umd.js', ...['icons','markdown','nav','theme','analysis-preferences','selects','input-tabs','files','prefs','chat','feed','chat-reply','results','settings','report-templates'].map(x => `modules/${x}.js`), 'native.js', 'app.js', 'updates.js'];
+const scripts = ['preferences-migration.js','history-utils.js','spring.js','vendor/marked.umd.js', ...['icons','markdown','nav','theme','analysis-preferences','selects','input-tabs','call-participants','files','prefs','chat','feed','chat-reply','results','settings','report-templates','call-voice'].map(x => `modules/${x}.js`), 'native.js', 'app.js', 'updates.js'];
 const settingsScripts = ['preferences-migration.js', 'spring.js', 'vendor/marked.umd.js', ...['icons','markdown','theme','settings-switch','analysis-preferences','selects','prefs','settings','report-templates'].map(x => `modules/${x}.js`), 'settings-window.js', 'modules/native-settings.js'];
 let started = false;
 const loadedScripts = new Set<string>();

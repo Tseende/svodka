@@ -207,6 +207,7 @@ fn desktop_http_contract_and_persisted_history() {
         let id = saved["id"].as_i64().unwrap();
         let db = Store::new(data.path().join("analysis_history.db"));
         assert_eq!(db.get_segments(id).unwrap()[0].start_ms, 1234);
+        assert!(db.save_chat_exchange(id, "Что решили?", "Согласовали план", "deepseek-chat").unwrap());
         let path = format!("history/{id}");
         let search: Value = route(Method::GET, "history/search")
             .query(&[("q", "альфа-бан")])
@@ -267,6 +268,11 @@ fn desktop_http_contract_and_persisted_history() {
             .bearer_auth("test-token").send().await.unwrap()
             .error_for_status().unwrap().json::<Value>().await.unwrap();
         assert_eq!(detail["analysis"]["subtitle_timing"], "exact");
+        let chat = client.get(format!("{new_url}/api/analyses/{id}/chat"))
+            .bearer_auth("test-token").send().await.unwrap()
+            .error_for_status().unwrap().json::<Value>().await.unwrap();
+        assert!(chat["messages"][0]["model_used"].is_null());
+        assert_eq!(chat["messages"][1]["model_used"], "deepseek-chat");
         let reopened: Value = client
             .get(format!("{new_url}/api/settings"))
             .bearer_auth("test-token")
@@ -279,6 +285,31 @@ fn desktop_http_contract_and_persisted_history() {
             .await
             .unwrap();
         assert_eq!(reopened["settings"]["analysis_reasoning"], "low");
+    });
+}
+
+#[test]
+fn history_preserves_text_source_without_inferred_subtitles() {
+    runtime(async {
+        let data = tempfile::tempdir().unwrap();
+        let (client, url) = serve(data.path(), "ffmpeg".into(), None).await;
+        let source = "[00:00:00] Начало встречи";
+        let saved: Value = client.post(format!("{url}/api/save_analysis"))
+            .bearer_auth("test-token")
+            .multipart(multipart::Form::new()
+                .text("analysis_type", "OneOnOne")
+                .text("length_mode", "Medium")
+                .text("analysis_result", "Отчёт")
+                .text("source_kind", "text")
+                .text("transcription", source))
+            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        let id = saved["id"].as_i64().unwrap();
+        let detail: Value = client.get(format!("{url}/api/history/{id}"))
+            .bearer_auth("test-token")
+            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        assert_eq!(detail["analysis"]["source_kind"], "text");
+        assert_eq!(detail["analysis"]["transcription"], source);
+        assert_eq!(detail["analysis"]["subtitle_timing"], "unavailable");
     });
 }
 

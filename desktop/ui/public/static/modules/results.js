@@ -1,6 +1,7 @@
 const workspace = document.querySelector('.workspace');
 
 function showResults() {
+    callVoice.pausePlayback();
     workspace.classList.add('has-results');
     resultsSection.style.display = 'flex';
 }
@@ -35,6 +36,7 @@ async function saveAnalysis(result, transcriptId = null) {
     const deepDiveSource = result.transcription || result.source_text;
     if (!transcriptId && deepDiveSource) {
         formData.append('transcription', deepDiveSource);
+        formData.append('source_kind', result.transcription ? 'audio' : 'text');
     }
     
     let segmentsFit = true;
@@ -259,7 +261,9 @@ async function openTranscriptHit(hit) {
     }
     if (navigation !== transcriptNavigationToken || detail !== historyDetailToken
         || currentAnalysisId !== hit.analysis_id || !currentTranscription) return;
-    if (!feedVariantEls.transcription?.isConnected) feedShowTranscription();
+    if (!feedVariantEls.transcription?.isConnected) {
+        feedShowTranscription(feedHasTranscription ? undefined : 'Текст встречи');
+    }
     const text = feedVariantEls.transcription?.querySelector('.transcription-text');
     if (!text) return;
     if (segments?.length) feedShowTimedTranscript(text, segments);
@@ -535,13 +539,19 @@ async function loadAnalysisDetail(analysisId) {
                 resultsSection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
                 return true;
             }
+            const record = data.analysis;
+            const hasAudioSource = record.source_kind
+                ? record.source_kind === 'audio'
+                : Boolean(record.transcription_used_mode || record.transcription_engine
+                    || record.subtitle_timing === 'exact'
+                    || (record.subtitle_timing === 'approximate' && !isTextFile({ name: record.original_filename || '' })));
             feedShowReport({
                 analysis: data.analysis.analysis_result,
-                transcription: data.analysis.transcription,
+                transcription: hasAudioSource ? currentTranscription : null,
                 metadata: data.analysis,
                 fresh: false,
                 exportSource: { kind: 'history', id: analysisId },
-                subtitleTiming: data.analysis.subtitle_timing,
+                subtitleTiming: hasAudioSource ? record.subtitle_timing : 'unavailable',
                 sourceLabel: data.analysis.original_filename || 'Текст встречи',
                 sourceSub,
             });

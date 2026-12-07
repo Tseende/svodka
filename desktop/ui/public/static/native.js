@@ -1,24 +1,16 @@
 let dictationBusy = false;
 let callRecordingActive = false;
 let dictationRecording = false;
-let recordingParticipantCount = 2;
+let recordingParticipantCount = DEFAULT_CALL_PARTICIPANTS;
 let recordedSpeakerLayout = 'mixed';
 let recordedParticipantCount = null;
 let callRecordingId = null;
 
-function setCallRecordButton(button, state = 'ready') {
-    const [icon, label] = state === 'retry'
-        ? ['i-player-record', 'Получить запись повторно']
-        : state === 'recording'
-        ? ['i-player-stop', 'Остановить запись']
-        : ['i-player-record', 'Начать запись звонка'];
-    button.innerHTML = `<svg class="icon" aria-hidden="true"><use href="#${icon}"></use></svg><span>${label}</span>`;
-}
-
 function clearRecordingPlayback(audioPlayback) {
     const url = audioPlayback.getAttribute('src');
+    callVoice.pausePlayback();
     audioPlayback.removeAttribute('src');
-    audioPlayback.style.display = 'none';
+    audioPlayback.load();
     if (url?.startsWith('blob:')) URL.revokeObjectURL(url);
 }
 
@@ -29,30 +21,67 @@ function consumeRecordedAudio(recording) {
     }
 }
 
+async function findStereoPcmData(blob) {
+    const header = new DataView(await blob.slice(0, 12).arrayBuffer());
+    if (header.byteLength < 12 || header.getUint32(0) !== 0x52494646
+        || header.getUint32(8) !== 0x57415645) return null;
+    const limit = Math.min(8 + header.getUint32(4, true), blob.size);
+    let sampleRate = 0;
+    for (let offset = 12; offset + 8 <= limit;) {
+        const chunk = new DataView(await blob.slice(offset, offset + 8).arrayBuffer());
+        const size = chunk.getUint32(4, true);
+        const start = offset + 8;
+        const end = Math.min(start + size, limit);
+        const kind = chunk.getUint32(0);
+        if (kind === 0x666d7420 && end - start >= 16) { // fmt
+            const format = new DataView(await blob.slice(start, start + 16).arrayBuffer());
+            if (format.getUint16(0, true) !== 1 || format.getUint16(2, true) !== 2
+                || format.getUint16(12, true) !== 4 || format.getUint16(14, true) !== 16) return null;
+            sampleRate = format.getUint32(4, true);
+        } else if (kind === 0x64617461 && sampleRate) { // data
+            return { start, end, sampleRate };
+        }
+        offset = start + size + size % 2;
+    }
+    return null;
+}
+
 // Read the WAV in groups of complete RMS windows to bound working memory.
 async function nativeRecordingSignals(blob) {
-    const header = new DataView(await blob.slice(0, 44).arrayBuffer());
-    if (header.byteLength < 44 || header.getUint32(36) !== 0x64617461
-        || header.getUint16(22, true) !== 2 || header.getUint16(34, true) !== 16) return null;
-    const end = Math.min(44 + header.getUint32(40, true), blob.size);
-    const windowBytes = 4800 * 4;
+    const data = await findStereoPcmData(blob);
+    if (!data) return null;
+    const { start, end, sampleRate } = data;
+    const windowBytes = Math.max(1, Math.min(19200, Math.round(sampleRate / 10))) * 4;
     const batchBytes = windowBytes * 100;
+    const waveform = Array(48).fill(0);
+    const totalFrames = Math.floor((end - start) / 4);
     let micActive = 0, systemActive = 0, windows = 0;
-    for (let offset = 44; offset < end; offset += batchBytes) {
+    for (let offset = start; offset < end; offset += batchBytes) {
         const view = new DataView(await blob.slice(offset, Math.min(offset + batchBytes, end)).arrayBuffer());
         for (let pos = 0; pos + 4 <= view.byteLength;) {
             let mic = 0, system = 0, count = 0;
+            const startFrame = (offset - start + pos) / 4;
             const stop = Math.min(pos + windowBytes, view.byteLength);
             for (; pos + 4 <= stop; pos += 4) {
                 const left = view.getInt16(pos, true) / 32768, right = view.getInt16(pos + 2, true) / 32768;
                 mic += left * left; system += right * right; count++;
             }
-            if (Math.sqrt(mic / count) >= 0.003) micActive++;
-            if (Math.sqrt(system / count) >= 0.003) systemActive++;
+            const micLevel = Math.sqrt(mic / count);
+            const systemLevel = Math.sqrt(system / count);
+            if (micLevel >= 0.003) micActive++;
+            if (systemLevel >= 0.003) systemActive++;
+            const level = Math.min(1, Math.max(micLevel, systemLevel) * 4);
+            const firstBar = Math.floor(startFrame * waveform.length / totalFrames);
+            const lastBar = Math.floor((startFrame + count - 1) * waveform.length / totalFrames);
+            for (let bar = firstBar; bar <= lastBar; bar++) waveform[bar] = Math.max(waveform[bar], level);
             windows++;
         }
     }
-    return { mic: windows > 0 && micActive >= Math.min(windows, 2), system: windows > 0 && systemActive >= Math.min(windows, 2) };
+    return {
+        mic: windows > 0 && micActive >= Math.min(windows, 2),
+        system: windows > 0 && systemActive >= Math.min(windows, 2),
+        waveform,
+    };
 }
 
 async function fetchRecordedAudio(id) {
@@ -65,10 +94,12 @@ async function fetchRecordedAudio(id) {
 
 let systemCaptureAvailable = false;
 
-function showSystemAudioState(active) {
+function showSystemAudioState(active, paused = false) {
     document.getElementById('systemAudioAvailability').textContent = active === undefined
-        ? (systemCaptureAvailable ? 'Готов к записи' : 'Недоступен')
-        : (active ? 'Записывается' : 'Только микрофон');
+        ? (systemCaptureAvailable ? 'Системный звук доступен' : 'Системный звук недоступен')
+        : paused
+            ? (active ? 'Микрофон и системный звук на паузе' : 'Микрофон на паузе')
+            : (active ? 'Системный звук записывается' : 'Записывается только микрофон');
 }
 
 async function refreshAudioDeviceLists() {
@@ -102,21 +133,24 @@ let callRecordingWarning = '';
 async function toggleCallRecording() {
     const btn = document.getElementById('callRecordBtn');
     const status = document.getElementById('recordingStatus');
-    if (btn.disabled || dictationBusy) return;
+    if (btn.disabled || dictationBusy || callVoice.changing) return;
+    if (callVoice.reviewing) return callVoice.togglePlayback();
     btn.disabled = true;
     try {
         if (!callRecordingActive && !callRecordingPendingRead) {
             if (dictationRecording) throw new Error('Сначала завершите диктовку.');
+            const participantCount = getCallParticipantCount();
+            updatePrimaryActionState();
             const capture = await window.__openSpeekInvoke('start_recording', { mode: 'meeting', device: selectedMicrophone() });
-            showSystemAudioState(capture.system_capture);
             recordedBlob = null;
             callRecordingId = null;
             recordedParticipantCount = null;
-            recordingParticipantCount = loadCallParticipantCount();
+            recordingParticipantCount = participantCount;
             clearRecordingPlayback(document.getElementById('audioPlayback'));
             document.getElementById('nativeDictationStatus').textContent = '';
             callRecordingActive = true;
-            setCallRecordButton(btn, 'recording'); status.textContent = 'Идёт запись';
+            status.textContent = '';
+            callVoice.start(capture.system_capture);
             updatePrimaryActionState();
         } else {
             if (!callRecordingPendingRead) {
@@ -124,6 +158,7 @@ async function toggleCallRecording() {
                 callRecordingId = stopped?.recording_id;
                 callRecordingWarning = stopped?.partial ? ' Часть аудио не записалась.' : '';
                 callRecordingActive = false;
+                callVoice.finish();
                 showSystemAudioState();
                 callRecordingPendingRead = true;
                 try { await window.__openSpeekInvoke('archive_recording', { recordingId: callRecordingId }); } catch (error) { callRecordingWarning += ` Не удалось сохранить копию: ${error.message || error}`; }
@@ -139,35 +174,37 @@ async function toggleCallRecording() {
             recordedSpeakerLayout = useSeparateChannels ? 'rm_left_employee_right' : 'mixed';
             recordedParticipantCount = recordingParticipantCount;
             const playback = document.getElementById('audioPlayback');
-            playback.src = URL.createObjectURL(recordedBlob); playback.style.display = '';
+            playback.src = URL.createObjectURL(recordedBlob);
             callRecordingPendingRead = false;
-            setCallRecordButton(btn);
+            callVoice.review(signal?.waveform);
             updatePrimaryActionState();
-            const channelWarning = !signal?.system ? ' Системный звук не подтверждён.' : !signal.mic ? ' Сигнал микрофона не подтверждён.' : '';
-            status.textContent = 'Запись звонка готова.' + channelWarning + callRecordingWarning;
-            if (!analysisInProgress) {
-                if (transcriptionModeSelect.value === LOCAL_TRANSCRIPTION_MODE) {
-                    void startAnalysis(true, 'record');
-                } else if (signal?.mic && signal.system && hasCloudTranscriptionConsent()) {
-                    void startAnalysis(false, 'record');
-                } else {
-                    status.textContent += ' Для облачной обработки запустите анализ вручную.';
-                }
-            }
+            const channelWarning = !signal?.system ? 'Системный звук не подтверждён.' : !signal.mic ? 'Сигнал микрофона не подтверждён.' : '';
+            status.textContent = (channelWarning + callRecordingWarning).trim();
         }
     } catch (error) {
-        callRecordingActive = false;
-        setCallRecordButton(btn, callRecordingPendingRead ? 'retry' : 'ready');
-        recordedParticipantCount = null;
+        if (callRecordingActive) {
+            // A rejected stop request may leave the recorder running.
+            callRecordingActive = await window.__openSpeekInvoke('call_recording_status').then(
+                () => true,
+                () => false,
+            );
+        }
+        if (!callRecordingActive) {
+            callVoice.reset(callRecordingPendingRead);
+            showSystemAudioState();
+        }
         status.textContent = `Ошибка записи: ${error.message || error}`;
+    } finally {
+        btn.disabled = false;
         updatePrimaryActionState();
-    } finally { btn.disabled = false; }
+    }
 }
 
 async function toggleNativeDictation() {
     if (dictationBusy || document.getElementById('callRecordBtn').disabled) return;
     dictationBusy = true;
     const status = document.getElementById('nativeDictationStatus');
+    let recordingId;
     try {
         if (!dictationRecording) {
             if (callRecordingActive || callRecordingPendingRead) throw new Error('Сначала завершите получение записи звонка.');
@@ -176,19 +213,26 @@ async function toggleNativeDictation() {
             dictationRecording = true; status.textContent = 'Идёт диктовка';
         } else {
             const stopped = await window.__openSpeekInvoke('stop_recording');
+            recordingId = stopped.recording_id;
             dictationRecording = false; status.textContent = 'Расшифровка…';
             const body = new FormData();
             body.append('transcription_mode', 'local');
             body.append('source_kind', 'dictation');
             body.append('transcribe_only', 'true');
-            const result = await submitAudioJob(body, null, requestTimeoutSignal(180_000), stopped.recording_id);
+            const signal = requestTimeoutSignal(180_000);
+            const jobId = await submitAudioJob(body, recordingId, signal);
+            const result = await pollAudioJob(jobId, signal);
             if (!result.transcription?.trim()) throw new Error('Речь не распознана');
             status.textContent = 'Диктовка скопирована в буфер обмена';
             await window.__openSpeekInvoke('complete_dictation', {text: result.transcription.trim()});
-            await window.__openSpeekInvoke('discard_recording', { recordingId: stopped.recording_id })
-                .catch(error => console.warn('Dictation cleanup failed:', error));
         }
     } catch (error) { await window.__openSpeekInvoke('cancel_dictation_paste').catch(() => {}); dictationRecording = false; status.textContent = `Ошибка диктовки: ${error.message || error}`; }
-    finally { dictationBusy = false; }
+    finally {
+        if (recordingId) {
+            await window.__openSpeekInvoke('discard_recording', { recordingId })
+                .catch(error => console.warn('Dictation cleanup failed:', error));
+        }
+        dictationBusy = false;
+    }
 }
 document.addEventListener('native-dictation-toggle', () => void toggleNativeDictation());

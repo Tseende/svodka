@@ -43,6 +43,7 @@ const HISTORY: &[&str] = &[
     "report_was_truncated",
     "title",
     "analysis_type_label",
+    "source_kind",
 ];
 
 #[derive(Clone)]
@@ -259,7 +260,7 @@ impl Store {
         let id = conn.last_insert_rowid();
         {
             let mut insert = conn.prepare("INSERT INTO transcription_segments (analysis_id,idx,start_ms,end_ms,speaker,channel,text) VALUES (?,?,?,?,?,?,?)")?;
-            for (idx, segment) in segments.iter().enumerate() {
+            for (idx, segment) in (0_i64..).zip(segments) {
                 insert.execute(params![id,idx,segment.start_ms,segment.end_ms,segment.speaker,segment.channel,segment.text])?;
             }
         }
@@ -543,7 +544,7 @@ fn rows<P: rusqlite::Params>(
     params: P,
 ) -> rusqlite::Result<Vec<Value>> {
     let mut stmt = conn.prepare(sql)?;
-    let names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+    let names: Vec<String> = stmt.column_names().map(str::to_owned).collect();
     let mapped = stmt.query_map(params, |row| {
         let mut object = Map::new();
         for (i, name) in names.iter().enumerate() {

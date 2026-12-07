@@ -37,9 +37,10 @@ const target = path.join(desktop, 'src-tauri', 'runtime');
 const bin = path.join(target, 'bin');
 const licenses = path.join(target, 'licenses');
 const ffmpegName = platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
-const ffmpeg = process.env.RMBOT_FFMPEG_PATH ||
-    path.join(desktop, 'node_modules', 'ffmpeg-static', ffmpegName);
-if (!fs.existsSync(ffmpeg)) throw new Error('FFmpeg is missing. Run npm ci in desktop or set RMBOT_FFMPEG_PATH.');
+const ffmpegSources = [
+    ['https://ffmpeg.org/releases/', 'ffmpeg-9.1.tar.xz', '1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433'],
+    ['https://deb.debian.org/debian/pool/main/l/lame/', 'lame_4.0.orig.tar.gz', '3df5124d5ad3a98312ffd7ba6a9b36230e4f8a3e66d3ce0f425e336c32d216eb'],
+];
 
 async function download(url, destination, expected) {
     const response = await fetch(url, { redirect: 'follow' });
@@ -48,6 +49,56 @@ async function download(url, destination, expected) {
     const digest = createHash('sha256').update(buffer).digest('hex');
     if (digest !== expected) throw new Error(`Checksum mismatch: ${url}`);
     fs.writeFileSync(destination, buffer);
+}
+
+async function prepareFfmpeg() {
+    const script = path.join(__dirname, 'build-ffmpeg.sh');
+    const notice = path.join(__dirname, 'ffmpeg-NOTICE.md');
+    const executable = path.join(bin, ffmpegName);
+    const stamp = path.join(licenses, '.build-id');
+    const archives = ffmpegSources.map(([, archive]) => archive);
+    const buildId = createHash('sha256')
+        .update(JSON.stringify([platform, arch, ffmpegSources]))
+        .update(fs.readFileSync(script)).update(fs.readFileSync(notice)).digest('hex');
+    if (fs.existsSync(executable) && fs.existsSync(stamp) && fs.readFileSync(stamp, 'utf8') === buildId
+        && [...archives, 'FFmpeg-LGPL-2.1.txt', 'LAME-LGPL-2.1.txt', 'LAME-NOTICE.txt', 'NOTICE.md', 'build-ffmpeg.sh']
+            .every(name => fs.existsSync(path.join(licenses, name)))) return;
+
+    const env = { ...process.env };
+    let bash = 'bash';
+    if (platform === 'win32') {
+        const msys = process.env.OPENSPEEK_MSYS2_ROOT || 'C:\\msys64';
+        bash = path.join(msys, 'usr', 'bin', 'bash.exe');
+        if (!fs.existsSync(bash) || !fs.existsSync(path.join(msys, 'ucrt64', 'bin', 'gcc.exe'))) {
+            throw new Error('Install the MSYS2 UCRT64 build tools documented in desktop/README.md, or set OPENSPEEK_MSYS2_ROOT.');
+        }
+        env.MSYSTEM = 'UCRT64';
+        env.CHERE_INVOKING = '1';
+    }
+    const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'openspeek-ffmpeg-'));
+    try {
+        await Promise.all(ffmpegSources.map(([base, archive, hash]) => download(base + archive, path.join(staging, archive), hash)));
+        fs.copyFileSync(script, path.join(staging, 'build-ffmpeg.sh'));
+        const flags = platform === 'win32' ? ['--login'] : [];
+        execFileSync(bash, [...flags, 'build-ffmpeg.sh', ...archives, String(Math.min(os.availableParallelism(), 8))], {
+            cwd: staging, env, stdio: 'inherit',
+        });
+        const built = path.join(staging, 'ffmpeg-src', ffmpegName);
+        execFileSync(built, ['-version'], { stdio: 'inherit' });
+        fs.rmSync(licenses, { recursive: true, force: true });
+        fs.mkdirSync(licenses, { recursive: true });
+        for (const archive of archives) fs.copyFileSync(path.join(staging, archive), path.join(licenses, archive));
+        fs.copyFileSync(path.join(staging, 'ffmpeg-src', 'COPYING.LGPLv2.1'), path.join(licenses, 'FFmpeg-LGPL-2.1.txt'));
+        fs.copyFileSync(path.join(staging, 'lame-src', 'COPYING'), path.join(licenses, 'LAME-LGPL-2.1.txt'));
+        fs.copyFileSync(path.join(staging, 'lame-src', 'LICENSE'), path.join(licenses, 'LAME-NOTICE.txt'));
+        fs.copyFileSync(script, path.join(licenses, 'build-ffmpeg.sh'));
+        fs.copyFileSync(notice, path.join(licenses, 'NOTICE.md'));
+        fs.copyFileSync(built, executable);
+        if (platform !== 'win32') fs.chmodSync(executable, 0o755);
+        fs.writeFileSync(stamp, buildId);
+    } finally {
+        fs.rmSync(staging, { recursive: true, force: true });
+    }
 }
 
 async function prepareNemo(asset, destination) {
@@ -89,7 +140,7 @@ async function prepareNemo(asset, destination) {
 
 async function main() {
     fs.mkdirSync(bin, { recursive: true });
-    fs.mkdirSync(licenses, { recursive: true });
+    await prepareFfmpeg();
     const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'openspeek-runtime-'));
     try {
         const npm = process.env.npm_execpath;
@@ -106,12 +157,6 @@ async function main() {
         execFileSync('tar', ['-xzf', archive, '-C', staging, ...libraries.map(name => `${packageBin}/${name}`)], { stdio: 'inherit' });
         for (const name of libraries) {
             fs.copyFileSync(path.join(staging, packageBin, name), path.join(bin, name));
-        }
-        fs.copyFileSync(ffmpeg, path.join(bin, ffmpegName));
-        if (platform !== 'win32') fs.chmodSync(path.join(bin, ffmpegName), 0o755);
-        for (const name of ['ffmpeg.LICENSE', 'ffmpeg.README']) {
-            const source = path.join(path.dirname(ffmpeg), name);
-            if (fs.existsSync(source)) fs.copyFileSync(source, path.join(licenses, name));
         }
     } finally {
         fs.rmSync(staging, { recursive: true, force: true });

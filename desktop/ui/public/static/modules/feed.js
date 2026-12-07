@@ -494,7 +494,7 @@ function feedShowTimedTranscript(body, segments) {
 
 let feedTranscriptSequence = 0;
 
-function feedShowTranscription() {
+function feedShowTranscription(label = 'Расшифровка') {
     if (!currentTranscription) {
         feedNote('Расшифровки нет: анализ выполнен по тексту.');
         return;
@@ -523,7 +523,7 @@ function feedShowTranscription() {
         save: format => window.__openSpeekInvoke('export_transcription', { source, format }),
     };
     const message = feedBot({
-        label: 'Расшифровка',
+        label,
         model: feedTranscriptionMeta,
         node: wrap,
         copyText: currentTranscription,

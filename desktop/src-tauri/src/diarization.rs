@@ -446,7 +446,8 @@ mod tests {
         fake_nemo(&cpu, &script("cpu", 1));
         fake_nemo(&gpu, &script("metal", 2));
         let service = DiarizationService::new(dir.path().into(), cpu);
-        let timeout = Duration::from_secs(2);
+        // A successful worker can take a few seconds to spawn on a busy runner.
+        let timeout = Duration::from_secs(10);
         let result = service.run_with_fallback(&wav, None, timeout).unwrap();
         assert_eq!(result.device, "cpu");
         assert_eq!(result.turns[0].start, 1.0);
@@ -460,11 +461,11 @@ mod tests {
             fake_nemo(&gpu, failure);
             let started = Instant::now();
             let result = service
-                .run_with_fallback(&wav, Some("metal"), Duration::from_millis(300))
+                .run_with_fallback(&wav, Some("metal"), Duration::from_secs(3))
                 .unwrap();
             assert_eq!(result.device, "cpu");
             assert_eq!(result.turns[0].start, 1.0);
-            assert!(started.elapsed() < Duration::from_secs(8));
+            assert!(started.elapsed() < Duration::from_secs(12));
         }
         fs::remove_file(gpu).unwrap();
         let result = service

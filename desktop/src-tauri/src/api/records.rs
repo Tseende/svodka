@@ -101,6 +101,9 @@ async fn save(State(state): State<AppState>, form: Multipart) -> ApiResult<Json<
     if !matches!(fields["length_mode"].as_str(), "Bullet" | "Short" | "Medium" | "Long" | "Standard") {
         return Err(ApiError::invalid("Некорректный объём отчёта."));
     }
+    if fields.get("source_kind").is_some_and(|kind| !matches!(kind.as_str(), "audio" | "text")) {
+        return Err(ApiError::invalid("Некорректный тип источника."));
+    }
     let report_empty = fields["analysis_result"].trim().is_empty();
     if report_empty {
         if transcript_id.is_some() || !fields.get("transcription").is_some_and(|text| !text.trim().is_empty()) {
@@ -235,7 +238,9 @@ async fn analysis(state: &AppState, id: i64) -> ApiResult<Value> {
 
 async fn detail(State(state): State<AppState>, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     let mut record = analysis(&state, id).await?;
-    let subtitles = if state.database(move |db| db.has_segments(id)).await? {
+    let subtitles = if record["source_kind"] == "text" {
+        "unavailable"
+    } else if state.database(move |db| db.has_segments(id)).await? {
         "exact"
     } else if record["transcription"].as_str().is_some_and(export::has_legacy_timecodes) {
         "approximate"
@@ -391,12 +396,7 @@ async fn variant(
 
 async fn chat_history(State(app): State<AppState>, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     analysis(&app, id).await?;
-    let messages: Vec<_> = app
-        .database(move |db| db.get_chat_history(id, 50))
-        .await?
-        .into_iter()
-        .map(|m| json!({"role":m["role"],"content":m["content"],"created_at":m["created_at"]}))
-        .collect();
+    let messages = app.database(move |db| db.get_chat_history(id, 50)).await?;
     Ok(Json(json!({"messages":messages})))
 }
 

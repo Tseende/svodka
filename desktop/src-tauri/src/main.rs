@@ -533,7 +533,11 @@ fn main() {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _, event| {
-                    if event.state() == ShortcutState::Pressed {
+                    if event.state() == ShortcutState::Pressed
+                        && !app
+                            .get_webview_window(SETTINGS_WINDOW)
+                            .is_some_and(|window| window.is_focused().unwrap_or(false))
+                    {
                         let _ = app.emit("dictation-toggle", ());
                     }
                 })
@@ -621,6 +625,8 @@ fn main() {
             updater::install_update,
             audio::audio_devices,
             audio::start_recording,
+            audio::call_recording_status,
+            audio::set_call_recording_paused,
             audio::stop_recording,
             audio::discard_recording
         ])

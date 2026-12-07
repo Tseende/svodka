@@ -16,7 +16,13 @@ See the official Tauri guides for [macOS signing and notarization](https://v2.ta
 
 Workflow **Prepare svodka release** запускается на теге `v<версия>`. Версия должна совпадать в `src-tauri/tauri.conf.json` и `src-tauri/Cargo.toml`, а `Cargo.lock` должен содержать ту же версию приложения. Workflow собирает DMG для Apple Silicon и Intel, а также NSIS для Windows x64, затем загружает весь комплект в один черновик. После проверки опубликуйте этот черновик как стабильный релиз. GitHub Actions может запустить workflow повторно для того же тега, пока релиз остаётся черновиком.
 
-Для внутреннего черновика без автообновления установите переменную Actions `OPENSPEEK_ALLOW_INSTALLER_ONLY=true`. По умолчанию отсутствие пары ключей автообновления останавливает workflow.
+Для пробного черновика запустите workflow на теге через GitHub CLI. На `main` к этому моменту должен быть файл workflow, а тег должен указывать на коммит из её истории.
+
+```sh
+gh workflow run release-openspeek-desktop.yml --ref v1.0.0 -f allow_installer_only=true
+```
+
+Для автоматических запусков на тегах ту же возможность даёт переменная Actions `OPENSPEEK_ALLOW_INSTALLER_ONLY=true`. Если локальный `v1.0.0` относится к старому проекту, создайте релизный тег из отдельного клона `svodka`.
 
 Чтобы workflow подписывал установщики и отправлял сборки macOS на нотарификацию, установите `OPENSPEEK_SIGN_OS=true`:
 

@@ -1,42 +1,5 @@
-function loadAudioPreferences() {
-    try {
-        const raw = localStorage.getItem(AUDIO_PREFS_STORAGE_KEY);
-        return raw ? JSON.parse(raw) : {};
-    } catch (error) {
-        console.warn('Failed to load audio preferences:', error);
-        return {};
-    }
-}
-
-const AUDIO_PREFS_STORAGE_KEY = 'openspeek.audioPreferences';
 const MICROPHONE_PREFERENCE_KEY = 'openspeek.microphone';
 const CLOUD_TRANSCRIPTION_CONSENT_KEY = 'openspeek.cloudTranscriptionConsent';
-const DEFAULT_CALL_PARTICIPANTS = 2;
-const MAX_CALL_PARTICIPANTS = 10;
-
-function loadCallParticipantCount() {
-    const value = Number(loadAudioPreferences().participantCount);
-    if (!Number.isInteger(value) || value < DEFAULT_CALL_PARTICIPANTS) {
-        return DEFAULT_CALL_PARTICIPANTS;
-    }
-    return Math.min(value, MAX_CALL_PARTICIPANTS);
-}
-
-function saveCallParticipantCount(value) {
-    const count = Number(value);
-    if (!Number.isInteger(count) || count < DEFAULT_CALL_PARTICIPANTS) {
-        return;
-    }
-    const prefs = {
-        ...loadAudioPreferences(),
-        participantCount: Math.min(count, MAX_CALL_PARTICIPANTS),
-    };
-    try {
-        localStorage.setItem(AUDIO_PREFS_STORAGE_KEY, JSON.stringify(prefs));
-    } catch (error) {
-        console.warn('Failed to persist call participant count:', error);
-    }
-}
 
 function hasCloudTranscriptionConsent() {
     try {
@@ -102,11 +65,17 @@ function updatePrimaryActionState() {
         enabled = Boolean(recordedBlob);
     }
 
-    const busy = !enabled || callRecordingActive || analysisInProgress;
-    analyzeBtn.disabled = busy || !analysisType.value;
-    clearBtn.disabled = callRecordingActive;
     const audioMode = currentInputMode !== 'text'
         && !(currentInputMode === 'upload' && isTextFile(selectedUploadFile));
+    const busy = !enabled || callRecordingActive || analysisInProgress || (audioMode && Boolean(pendingAudioJob));
+    const resumeButton = document.getElementById('resumeAudioJobBtn');
+    resumeButton.hidden = !pendingAudioJob || analysisInProgress;
+    resumeButton.disabled = transcriptInProgress();
+    document.getElementById('analysisActions').hidden = currentInputMode === 'record'
+        && !recordedBlob && !callRecordingId && !callRecordingPendingRead && !analysisInProgress;
+    analyzeBtn.disabled = busy || !analysisType.value;
+    clearBtn.disabled = callRecordingActive;
+    callParticipants.disabled = transcriptInProgress() || callRecordingPendingRead || Boolean(recordedBlob);
     transcribeOnlyBtn.hidden = !audioMode;
     transcribeOnlyBtn.disabled = busy;
 }

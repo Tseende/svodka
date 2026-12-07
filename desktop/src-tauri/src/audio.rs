@@ -27,6 +27,66 @@ struct Session {
     meeting: bool,
     stop: mpsc::Sender<()>,
     thread: thread::JoinHandle<Result<Recorded, String>>,
+    clock: SharedCaptureClock,
+}
+type SharedCaptureClock = Arc<Mutex<CaptureClock>>;
+type CaptureReady = (bool, SharedCaptureClock);
+
+struct CaptureClock {
+    start: Instant,
+    paused_at: Option<Instant>,
+    pause_duration: Duration,
+    resumed_at: Option<Instant>,
+    levels: [Option<(Instant, f32)>; 2],
+}
+
+impl CaptureClock {
+    fn new(start: Instant) -> Self {
+        Self {
+            start,
+            paused_at: None,
+            pause_duration: Duration::ZERO,
+            resumed_at: None,
+            levels: [None; 2],
+        }
+    }
+
+    fn elapsed(&self, now: Instant) -> Duration {
+        self.paused_at
+            .unwrap_or(now)
+            .saturating_duration_since(self.start)
+            .saturating_sub(self.pause_duration)
+    }
+
+    fn set_paused(&mut self, paused: bool, now: Instant) {
+        match (self.paused_at, paused) {
+            (None, true) => {
+                self.paused_at = Some(now);
+                self.levels = [None; 2];
+            }
+            (Some(start), false) => {
+                self.pause_duration += now.saturating_duration_since(start);
+                self.paused_at = None;
+                self.resumed_at = Some(now);
+            }
+            _ => {}
+        }
+    }
+
+    fn status(&self, now: Instant) -> RecordingStatus {
+        let level = self
+            .levels
+            .iter()
+            .flatten()
+            .filter(|(at, _)| now.saturating_duration_since(*at) <= Duration::from_millis(150))
+            .map(|(_, level)| *level)
+            .fold(0.0, f32::max);
+        RecordingStatus {
+            elapsed_ms: self.elapsed(now).as_millis() as u64,
+            paused: self.paused_at.is_some(),
+            level,
+        }
+    }
 }
 struct Recorded {
     file: tempfile::NamedTempFile,
@@ -42,6 +102,12 @@ pub struct Devices {
 #[derive(Serialize)]
 pub struct RecordingStarted {
     system_capture: bool,
+}
+#[derive(Serialize)]
+pub struct RecordingStatus {
+    elapsed_ms: u64,
+    paused: bool,
+    level: f32,
 }
 #[derive(Serialize)]
 pub struct RecordingResult {
@@ -122,11 +188,12 @@ fn start_recording_blocking(
     let (ready_tx, ready_rx) = mpsc::sync_channel(1);
     let handle = thread::spawn(move || capture(meeting, device, stop_rx, ready_tx));
     match ready_rx.recv_timeout(Duration::from_secs(30)) {
-        Ok(Ok(system_capture)) => {
+        Ok(Ok((system_capture, clock))) => {
             inner.active = Some(Session {
                 meeting,
                 stop: stop_tx,
                 thread: handle,
+                clock,
             });
             Ok(RecordingStarted { system_capture })
         }
@@ -140,6 +207,38 @@ fn start_recording_blocking(
             Err(format!("Recording startup failed: {e}"))
         }
     }
+}
+fn with_call_clock<T>(
+    state: &AudioState,
+    action: impl FnOnce(&mut CaptureClock) -> T,
+) -> Result<T, String> {
+    let inner = state.0.try_lock().map_err(|e| e.to_string())?;
+    let session = inner
+        .active
+        .as_ref()
+        .filter(|session| session.meeting)
+        .ok_or("Нет активной записи звонка.")?;
+    let mut clock = session.clock.lock().map_err(|e| e.to_string())?;
+    Ok(action(&mut clock))
+}
+
+#[tauri::command]
+pub fn call_recording_status(
+    state: tauri::State<'_, AudioState>,
+) -> Result<RecordingStatus, String> {
+    with_call_clock(&state, |clock| clock.status(Instant::now()))
+}
+
+#[tauri::command]
+pub fn set_call_recording_paused(
+    state: tauri::State<'_, AudioState>,
+    paused: bool,
+) -> Result<RecordingStatus, String> {
+    with_call_clock(&state, |clock| {
+        let now = Instant::now();
+        clock.set_paused(paused, now);
+        clock.status(now)
+    })
 }
 #[tauri::command]
 pub async fn stop_recording(
@@ -341,16 +440,55 @@ struct AudioPacket {
     rate: u32,
     samples: Vec<f32>,
     timestamp: Option<f64>,
+    resumed_at: Option<Instant>,
 }
 
 #[derive(Clone)]
 struct TrackInput {
     sender: mpsc::SyncSender<Option<AudioPacket>>,
     incomplete: Arc<AtomicBool>,
+    timing: Option<(SharedCaptureClock, usize)>,
 }
 
 impl TrackInput {
     fn push(&self, packet: AudioPacket) -> bool {
+        self.push_at(packet, Instant::now())
+    }
+
+    fn push_at(&self, mut packet: AudioPacket, now: Instant) -> bool {
+        let mut clock = self.timing.as_ref().map(|(clock, channel)| {
+            (
+                clock.lock().unwrap_or_else(|error| error.into_inner()),
+                *channel,
+            )
+        });
+        if let Some((clock, channel)) = &mut clock {
+            if clock.paused_at.is_some() {
+                return true;
+            }
+            if let Some(resumed_at) = clock.resumed_at {
+                // Discard the part of the callback buffer that predates resume.
+                let keep = (now.saturating_duration_since(resumed_at).as_secs_f64()
+                    * f64::from(packet.rate)) as usize;
+                if keep == 0 {
+                    return true;
+                }
+                let trim = packet.samples.len().saturating_sub(keep);
+                packet.samples.drain(..trim);
+                packet.first_sample = ((clock.elapsed(now).as_secs_f64() * f64::from(packet.rate))
+                    as usize)
+                    .saturating_sub(packet.samples.len());
+                packet.timestamp = packet
+                    .timestamp
+                    .map(|time| time + trim as f64 / f64::from(packet.rate));
+                packet.resumed_at = Some(resumed_at);
+            }
+            if !packet.samples.is_empty() {
+                let energy = packet.samples.iter().map(|v| v * v).sum::<f32>();
+                let rms = (energy / packet.samples.len() as f32).sqrt();
+                clock.levels[*channel] = Some((now, (rms * 4.0).clamp(0.0, 1.0)));
+            }
+        }
         if self.sender.try_send(Some(packet)).is_err() {
             self.incomplete.store(true, Ordering::Relaxed);
             return false;
@@ -359,15 +497,34 @@ impl TrackInput {
     }
 }
 
-fn track_writer(track: Track) -> (TrackInput, thread::JoinHandle<bool>) {
+fn track_writer(
+    track: Track,
+    timing: Option<(SharedCaptureClock, usize)>,
+) -> (TrackInput, thread::JoinHandle<bool>) {
     let (sender, receiver) = mpsc::sync_channel::<Option<AudioPacket>>(128);
     let incomplete = Arc::new(AtomicBool::new(false));
     let input = TrackInput {
         sender,
         incomplete: incomplete.clone(),
+        timing,
     };
     let writer = thread::spawn(move || {
-        while let Ok(Some(packet)) = receiver.recv() {
+        let mut resumed_at = None;
+        while let Ok(Some(mut packet)) = receiver.recv() {
+            if packet.resumed_at != resumed_at {
+                resumed_at = packet.resumed_at;
+                if let Ok(mut track) = track.lock() {
+                    let frame = packet.first_sample as u64 * 48_000 / u64::from(packet.rate);
+                    let next = frame.max(track.next_frame.unwrap_or(0));
+                    if let Err(error) = track.file.seek(SeekFrom::Start(next * 2)) {
+                        track.error = Some(format!("Could not seek audio: {error}"));
+                    }
+                    track.next_frame = Some(next);
+                    track.clock_origin = None;
+                    track.resample_phase = 0;
+                    packet.dropped_frames = 0;
+                }
+            }
             save_samples(
                 &track,
                 || packet.first_sample,
@@ -404,6 +561,7 @@ fn collect(
         rate,
         samples: mono,
         timestamp: None,
+        resumed_at: None,
     }) {
         *dropped_frames = 0;
     } else {
@@ -487,7 +645,7 @@ fn capture(
     meeting: bool,
     device_name: Option<String>,
     stop: mpsc::Receiver<()>,
-    ready: mpsc::SyncSender<Result<bool, String>>,
+    ready: mpsc::SyncSender<Result<CaptureReady, String>>,
 ) -> Result<Recorded, String> {
     let result = capture_inner(meeting, device_name, stop, &ready);
     if let Err(ref e) = result {
@@ -499,7 +657,7 @@ fn capture_inner(
     meeting: bool,
     device_name: Option<String>,
     stop: mpsc::Receiver<()>,
-    ready: &mpsc::SyncSender<Result<bool, String>>,
+    ready: &mpsc::SyncSender<Result<CaptureReady, String>>,
 ) -> Result<Recorded, String> {
     let host = cpal::default_host();
     let mic = match device_name {
@@ -513,10 +671,13 @@ fn capture_inner(
             .ok_or("No microphone available")?,
     };
     let start = Instant::now();
+    let clock = Arc::new(Mutex::new(CaptureClock::new(start)));
     let microphone = new_track()?;
     let system = new_track()?;
-    let (mic_input, mic_writer) = track_writer(microphone.clone());
-    let (system_input, system_writer) = track_writer(system.clone());
+    let (mic_input, mic_writer) =
+        track_writer(microphone.clone(), meeting.then(|| (clock.clone(), 0)));
+    let (system_input, system_writer) =
+        track_writer(system.clone(), meeting.then(|| (clock.clone(), 1)));
     let (mic_stream, _mic_rate) = input_stream(&mic, mic_input.clone(), start, false)?;
     #[cfg(target_os = "windows")]
     let system_capture = || {
@@ -540,9 +701,16 @@ fn capture_inner(
     } else {
         (None, false)
     };
-    ready.send(Ok(system_stream.is_some())).map_err(|e| e.to_string())?;
+    ready
+        .send(Ok((system_stream.is_some(), clock.clone())))
+        .map_err(|e| e.to_string())?;
     let _ = stop.recv();
-    let duration = start.elapsed();
+    let duration = {
+        let mut clock = clock.lock().map_err(|e| e.to_string())?;
+        let now = Instant::now();
+        clock.set_paused(true, now);
+        clock.elapsed(now)
+    };
     drop(mic_stream);
     #[cfg(target_os = "macos")]
     let system_stop_failed = system_stream.is_some_and(|stream| {
@@ -718,6 +886,7 @@ mod mac_system {
                         rate: 48000,
                         samples: mono,
                         timestamp: sample.presentation_timestamp().as_seconds(),
+                        resumed_at: None,
                     });
                 }
             },
@@ -733,6 +902,64 @@ mod mac_system {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn meeting_pause_excludes_audio_from_both_channels_and_freezes_the_clock() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let clock = Arc::new(Mutex::new(CaptureClock::new(start)));
+        let tracks = [new_track().unwrap(), new_track().unwrap()];
+        let capture = tracks.each_ref().map(Clone::clone);
+        let [(mic, mic_writer), (sys, sys_writer)] = [
+            track_writer(capture[0].clone(), Some((clock.clone(), 0))),
+            track_writer(capture[1].clone(), Some((clock.clone(), 1))),
+        ];
+        let samples = |samples, timestamp| AudioPacket {
+            first_sample: 0,
+            dropped_frames: 0,
+            rate: 48_000,
+            samples,
+            timestamp,
+            resumed_at: None,
+        };
+        for (input, timestamp) in [(&mic, None), (&sys, Some(99.0))] {
+            assert!(input.push_at(samples(vec![0.5; 48], timestamp), at(1)));
+        }
+        clock.lock().unwrap().set_paused(true, at(1));
+        let paused = clock.lock().unwrap().status(at(2500));
+        assert!(paused.paused);
+        assert_eq!(paused.elapsed_ms, 1);
+        assert_eq!(paused.level, 0.0);
+        for input in [&mic, &sys] {
+            assert!(input.push_at(samples(vec![1.0; 48], None), at(2500)));
+        }
+        clock.lock().unwrap().set_paused(false, at(3001));
+        let mut crossing = vec![1.0; 48];
+        crossing.extend(vec![-0.5; 48]);
+        for (input, timestamp) in [(&mic, None), (&sys, Some(102.0))] {
+            assert!(input.push_at(samples(crossing.clone(), timestamp), at(3002)));
+            input.sender.send(None).unwrap();
+        }
+        assert_eq!(clock.lock().unwrap().status(at(3002)).elapsed_ms, 2);
+        assert!(!mic_writer.join().unwrap());
+        assert!(!sys_writer.join().unwrap());
+        for track in tracks {
+            let mut track = track.lock().unwrap();
+            let mut bytes = Vec::new();
+            track.file.rewind().unwrap();
+            track.file.read_to_end(&mut bytes).unwrap();
+            let pcm: Vec<_> = bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| i16::from_le_bytes(*b))
+                .collect();
+            assert_eq!(pcm.len(), 96);
+            assert!(pcm[..48].iter().all(|&sample| sample == 16383));
+            assert!(pcm[48..].iter().all(|&sample| sample == -16383));
+        }
+    }
+
     #[test]
     fn lifecycle_guard_treats_busy_audio_state_as_recording() {
         let state = AudioState::default();
@@ -752,6 +979,7 @@ mod tests {
         state.0.lock().unwrap().active = Some(Session {
             meeting: true,
             stop,
+            clock: Arc::new(Mutex::new(CaptureClock::new(Instant::now()))),
             thread: thread::spawn(move || {
                 stopped.recv().unwrap();
                 finishing.send(()).unwrap();
@@ -872,6 +1100,7 @@ mod tests {
         let input = TrackInput {
             sender,
             incomplete: Arc::new(AtomicBool::new(false)),
+            timing: None,
         };
         let track = new_track().unwrap();
         let start = Instant::now();

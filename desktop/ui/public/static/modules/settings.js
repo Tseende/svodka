@@ -102,8 +102,14 @@ const settingsGroups = {
         hint: 'whisperHint',
         section: 'providerWhisper',
     },
+    cleanup: {
+        fields: { cleanup_transcript: 'callTranscriptCleanup' },
+        button: 'saveCleanupBtn',
+        hint: 'cleanupSettingsHint',
+        section: 'providerCleanup',
+    },
     transcription: {
-        fields: { transcription_mode: 'transcriptionMode', cleanup_transcript: 'callTranscriptCleanup' },
+        fields: { transcription_mode: 'transcriptionMode' },
         button: 'saveTranscriptionBtn',
         hint: 'transcriptionSettingsHint',
         section: 'settings-transcription',
@@ -251,6 +257,7 @@ async function updateRecordingFolder(command = 'recording_folder') {
 function renderSettings(s, applied = {}) {
     connectionSettings = s;
     cleanup.disabled = !activeTextProvider(s);
+    document.getElementById('providerCleanup').hidden = cleanup.disabled;
     if (cleanup.disabled) localStorage.removeItem(CALL_CLEANUP_STORAGE_KEY);
     if (cleanup.disabled || !savedValues.has(cleanup.id)) {
         const enabled = !cleanup.disabled && localStorage.getItem(CALL_CLEANUP_STORAGE_KEY) === 'true';
@@ -363,7 +370,7 @@ async function saveApiKey(remove = false) {
             const status = document.getElementById(hint);
             if (status.textContent.startsWith('Не удалось загрузить настройки')) setSettingsFeedback(hint, '');
         }
-        setSettingsFeedback('settingsHint', remove ? `${KEY_PROVIDERS[provider].name} отключён.` : 'Ключ сохранён.');
+        setSettingsFeedback('settingsHint', remove ? `${KEY_PROVIDERS[provider].name} отключён.` : `${KEY_PROVIDERS[provider].name} подключён.`);
     } catch (error) {
         setSettingsFeedback('settingsHint', 'Не удалось сохранить ключ. ' + error.message, true);
     } finally {
@@ -392,7 +399,7 @@ async function saveSettingGroup(group) {
             renderConnectionRouting();
         }
         if (Object.keys(settings).length) renderSettings(await requestSettings(settings), settings);
-        setSettingsFeedback(hint, 'Настройки применены.');
+        setSettingsFeedback(hint, 'Сохранено.');
     } catch (error) {
         setSettingsFeedback(hint, 'Не удалось применить настройки. ' + error.message, true);
     } finally {

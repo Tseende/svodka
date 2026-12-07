@@ -6,9 +6,10 @@ const providerPicker = document.getElementById('keyProvider');
 
 function updateTranscriptionHint() {
     const local = transcriptionModeSelect.value === LOCAL_TRANSCRIPTION_MODE;
-    document.getElementById('transcriptionHint').textContent = local
-        ? (connectionSettings?.openrouter_configured ? 'Аудио остаётся на компьютере.' : 'Аудио остаётся на компьютере. Для Whisper подключите OpenRouter в разделе «Облачные модели».')
-        : 'Аудио отправляется в OpenRouter. Ключ и модель Whisper можно настроить в разделе «Облачные модели».';
+    document.getElementById('transcriptionAudioDestination').textContent = local
+        ? 'Аудио остаётся на компьютере.'
+        : 'Аудио отправляется в OpenRouter для расшифровки.';
+    document.getElementById('connectOpenRouterForWhisper').hidden = !connectionSettings || connectionSettings.openrouter_configured;
 }
 
 const actions = [
@@ -16,9 +17,20 @@ const actions = [
     ['showKeyToggle', toggleKeyVisibility],
     ['providerAccountBtn', () => void openProviderPage(KEY_PROVIDERS[selectedKeyProvider].url)],
     ['disconnectProviderBtn', () => void saveApiKey(true)],
+    ['connectOpenRouterForWhisper', () => {
+        document.querySelector('[data-settings-panel="settings-connection"]').click();
+        selectKeyProvider('openrouter');
+        document.getElementById('returnToTranscription').hidden = false;
+        document.getElementById('providerKeyInput').focus();
+    }],
+    ['returnToTranscription', () => {
+        document.getElementById('returnToTranscription').hidden = true;
+        document.querySelector('[data-settings-panel="settings-transcription"]').click();
+    }],
     ['retrySettings', () => void loadSettings()],
     ['saveModelsBtn', () => void saveSettingGroup('models')],
     ['saveWhisperBtn', () => void saveSettingGroup('whisper')],
+    ['saveCleanupBtn', () => void saveSettingGroup('cleanup')],
     ['saveTranscriptionBtn', () => void saveSettingGroup('transcription')],
     ['chooseRecordingFolder', () => void updateRecordingFolder('choose_recording_folder')],
     ['clearRecordingFolder', () => void updateRecordingFolder('clear_recording_folder')],
@@ -36,7 +48,9 @@ document.getElementById('providerKeyInput').addEventListener('input', ({ current
 for (const [group, { hint, section }] of Object.entries(settingsGroups)) {
     document.getElementById(section).addEventListener('change', () => {
         if (group === 'transcription') updateTranscriptionHint();
-        if (connectionSettings && !savingSettings) setSettingsFeedback(hint, '');
+        if (connectionSettings && !savingSettings) {
+            setSettingsFeedback(hint, Object.keys(settingChanges(group)).length ? 'Есть несохранённые изменения.' : '');
+        }
         syncSettingsActions();
     });
 }
@@ -70,10 +84,6 @@ applyTheme(getPreferredTheme());
 initSettingsWorkspace();
 syncTranscriptionPreference();
 initCustomSelects();
-const participantSelect = document.getElementById('callParticipantCount');
-participantSelect.value = String(loadCallParticipantCount());
-syncCustomSelect(participantSelect);
-participantSelect.addEventListener('change', () => saveCallParticipantCount(participantSelect.value));
 
 const refreshReportTypeVisibility = initReportTypeVisibility(analysisType);
 initReportTemplateEditor();

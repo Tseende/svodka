@@ -16,8 +16,8 @@
         <symbol id="i-microphone" viewBox="0 0 24 24"><path d="M9 5a3 3 0 0 1 3 -3a3 3 0 0 1 3 3v5a3 3 0 0 1 -3 3a3 3 0 0 1 -3 -3l0 -5" /><path d="M5 10a7 7 0 0 0 14 0" /><path d="M8 21l8 0" /><path d="M12 17l0 4" /></symbol>
         <symbol id="i-new-transcript" viewBox="0 0 24 24"><path d="M7 7h-1a2 2 0 0 0 -2 2v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2 -2v-1" /><path d="M20.385 6.585a2.1 2.1 0 0 0 -2.97 -2.97l-8.415 8.385v3h3l8.385 -8.415" /><path d="M16 5l3 3" /></symbol>
         <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4" /><path d="M13.5 6.5l4 4" /></symbol>
-        <symbol id="i-player-record" viewBox="0 0 24 24"><path d="M5 12a7 7 0 1 0 14 0a7 7 0 1 0 -14 0" /></symbol>
-        <symbol id="i-player-stop" viewBox="0 0 24 24"><path d="M5 7a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2l0 -10" /></symbol>
+        <symbol id="i-player-pause" viewBox="0 0 24 24"><path d="M9 5v14m6-14v14" /></symbol>
+        <symbol id="i-player-play" viewBox="0 0 24 24"><path d="M8 5l12 7-12 7z" /></symbol>
         <symbol id="i-plug-connected" viewBox="0 0 24 24"><path d="M7 12l5 5l-1.5 1.5a3.536 3.536 0 1 1 -5 -5l1.5 -1.5" /><path d="M17 12l-5 -5l1.5 -1.5a3.536 3.536 0 1 1 5 5l-1.5 1.5" /><path d="M3 21l2.5 -2.5" /><path d="M18.5 5.5l2.5 -2.5" /><path d="M10 11l-2 2" /><path d="M13 14l-2 2" /></symbol>
         <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4" /><path d="M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4" /></symbol>
         <symbol id="i-search" viewBox="0 0 24 24"><path d="M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0" /><path d="M21 21l-6 -6" /></symbol>
@@ -68,6 +68,10 @@
 
         <main class="analysis-view">
             <section class="error-section" id="errorSection" style="display: none;" role="alert"><div class="error-message"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg><span id="errorMessage"></span></div></section>
+            <div class="analysis-wait-actions">
+                <button type="button" id="stopWaitingBtn" class="btn btn-quiet btn-small" hidden>Прекратить ожидание</button>
+                <button type="button" id="resumeAudioJobBtn" class="btn btn-quiet btn-small" hidden>Вернуться к обработке</button>
+            </div>
         <div class="workspace">
             <section class="composer-column" id="sourcePanel" aria-labelledby="sourceHeading">
                 <header class="source-heading">
@@ -84,15 +88,38 @@
                     <div class="source-inputs">
                         <div class="mode-panel" id="recordPanel" role="tabpanel" aria-labelledby="modeRecord" data-panel="record">
                             <div class="recording-controls">
-                                <div class="device-pickers">
-                                    <div><label for="microphoneSelect">Микрофон</label><select id="microphoneSelect"><option value="default">Микрофон по умолчанию</option></select></div>
-                                    <div class="system-audio-field"><span>Системный звук</span><strong id="systemAudioAvailability" role="status">Проверяем…</strong></div>
+                                <div class="call-capture-panel" id="callCapturePanel" data-mode="ready">
+                                    <div class="call-voice-control">
+                                        <span class="call-voice-ring" aria-hidden="true"></span>
+                                        <button type="button" class="call-voice-button" id="callRecordBtn" data-face="mic" aria-label="Начать запись звонка" title="Начать запись звонка">
+                                            <svg class="icon" data-icon="mic" aria-hidden="true"><use href="#i-microphone"></use></svg>
+                                            <span class="call-voice-stop" data-icon="stop" aria-hidden="true"></span>
+                                            <svg class="icon" data-icon="play" aria-hidden="true"><use href="#i-player-play"></use></svg>
+                                            <svg class="icon" data-icon="pause" aria-hidden="true"><use href="#i-player-pause"></use></svg>
+                                            <svg class="icon" data-icon="retry" aria-hidden="true"><use href="#i-refresh"></use></svg>
+                                        </button>
+                                    </div>
+                                    <span id="callCaptureTimer" role="timer" aria-label="Длительность записи">00:00</span>
+                                    <div class="call-waveform" aria-hidden="true">
+                                        <div class="call-waveform-bars"></div>
+                                        <div class="call-waveform-bars call-waveform-played"></div>
+                                    </div>
+                                    <span id="callCaptureCaption" role="status">Начать запись звонка</span>
+                                    <button type="button" id="callPauseBtn" class="btn btn-quiet btn-small" hidden><svg class="icon" aria-hidden="true"><use href="#i-player-pause"></use></svg><span>Пауза записи</span></button>
                                 </div>
-                                <div class="recording-actions">
-                                    <button id="callRecordBtn" class="btn btn-record"><svg class="icon" aria-hidden="true"><use href="#i-player-record"></use></svg><span>Начать запись звонка</span></button>
+                                <div class="recording-devices">
+                                    <div class="recording-microphone">
+                                        <label class="visually-hidden" for="microphoneSelect">Выбор микрофона</label>
+                                        <svg class="icon" aria-hidden="true"><use href="#i-microphone"></use></svg>
+                                        <select id="microphoneSelect"><option value="default">Микрофон по умолчанию</option></select>
+                                    </div>
+                                    <div class="system-audio-status">
+                                        <svg class="icon" aria-hidden="true"><use href="#i-volume"></use></svg>
+                                        <span id="systemAudioAvailability" role="status">Проверяем системный звук…</span>
+                                    </div>
                                 </div>
                                 <div class="recording-status" id="recordingStatus" role="status"></div>
-                                <audio id="audioPlayback" controls style="display:none;"></audio>
+                                <audio id="audioPlayback" preload="metadata" hidden></audio>
                                 <div class="recording-status dictation-status" id="nativeDictationStatus" role="status"></div>
                             </div>
                         </div>
@@ -113,8 +140,8 @@
                         </div>
                     </div>
 
-                    <section class="action-area" aria-label="Запуск анализа">
-                        <div class="action-row"><button type="button" id="analyzeBtn" class="btn btn-primary" disabled><svg class="icon" aria-hidden="true"><use href="#i-sparkles"></use></svg>Анализировать</button><button type="button" id="transcribeOnlyBtn" class="btn btn-quiet" hidden disabled>Только расшифровать</button><button type="button" id="stopWaitingBtn" class="btn btn-quiet" hidden>Прекратить ожидание</button><button type="button" id="clearBtn" class="btn btn-quiet">Очистить</button></div>
+                    <section class="action-area" id="analysisActions" aria-label="Запуск анализа" hidden>
+                        <div class="action-row"><button type="button" id="analyzeBtn" class="btn btn-primary" disabled><svg class="icon" aria-hidden="true"><use href="#i-sparkles"></use></svg>Анализировать</button><button type="button" id="transcribeOnlyBtn" class="btn btn-quiet" hidden disabled>Только расшифровать</button><button type="button" id="clearBtn" class="btn btn-quiet">Очистить</button></div>
                     </section>
                 </div>
 
@@ -123,6 +150,18 @@
                         <label for="analysisType">Тип анализа</label>
                         <select id="analysisType"></select>
                     </div>
+                    <fieldset class="call-participants" id="callParticipants">
+                        <legend>Участников, включая меня</legend>
+                        <div class="participant-stepper">
+                            <button type="button" class="participant-stepper-button" id="fewerParticipants" aria-label="Уменьшить число участников" aria-disabled="true">−</button>
+                            <div class="participant-stepper-value" aria-hidden="true">
+                                <span id="currentParticipantNumber">2</span>
+                                <span id="previousParticipantNumber"></span>
+                            </div>
+                            <span class="visually-hidden" id="callParticipantCount" role="status">2</span>
+                            <button type="button" class="participant-stepper-button" id="moreParticipants" aria-label="Увеличить число участников">+</button>
+                        </div>
+                    </fieldset>
                 </div>
             </section>
 

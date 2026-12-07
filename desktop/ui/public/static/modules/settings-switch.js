@@ -18,6 +18,10 @@ function initSettingsSwitch(input) {
     }
 
     function tick(now) {
+        if (!input.isConnected || reducedMotion.matches) {
+            setChecked(input.checked, false);
+            return;
+        }
         const dt = Math.max(0, Math.min((now - last) / 1000, 1 / 30));
         last = now;
         const positionSettled = advanceSpring(position, dt);
@@ -47,9 +51,6 @@ function initSettingsSwitch(input) {
     }
 
     input.addEventListener('change', () => setChecked(input.checked));
-    reducedMotion.addEventListener('change', () => {
-        if (reducedMotion.matches) setChecked(input.checked, false);
-    });
     render();
     return setChecked;
 }

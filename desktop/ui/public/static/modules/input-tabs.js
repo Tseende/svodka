@@ -61,6 +61,8 @@ function setInputMode(mode) {
     const index = inputTabs.findIndex(tab => tab.dataset.mode === mode);
     const previousIndex = inputTabs.findIndex(tab => tab.dataset.mode === currentInputMode);
     currentInputMode = mode;
+    callParticipants.hidden = mode !== 'record';
+    if (mode !== 'record' && index !== previousIndex) callVoice.pausePlayback();
     inputTabs.forEach((tab, tabIndex) => {
         const selected = tabIndex === index;
         tab.setAttribute('aria-selected', String(selected));

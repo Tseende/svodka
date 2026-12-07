@@ -4,6 +4,11 @@ on:
   push:
     tags: ['v*.*.*']
   workflow_dispatch:
+    inputs:
+      allow_installer_only:
+        description: Allow a draft without updater keys
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -15,7 +20,7 @@ concurrency:
 env:
   OPENSPEEK_RELEASE_REPO: ${{ vars.OPENSPEEK_RELEASE_REPO || github.repository }}
   OPENSPEEK_UPDATE_KEY: ${{ vars.OPENSPEEK_UPDATE_PUBLIC_KEY }}
-  OPENSPEEK_ALLOW_INSTALLER_ONLY: ${{ vars.OPENSPEEK_ALLOW_INSTALLER_ONLY }}
+  OPENSPEEK_ALLOW_INSTALLER_ONLY: ${{ inputs.allow_installer_only && 'true' || vars.OPENSPEEK_ALLOW_INSTALLER_ONLY }}
   OPENSPEEK_SIGN_OS: ${{ vars.OPENSPEEK_SIGN_OS }}
 
 jobs:
@@ -40,7 +45,7 @@ jobs:
             exit 1
           fi
           if [[ -z "$OPENSPEEK_UPDATE_KEY" && "$OPENSPEEK_ALLOW_INSTALLER_ONLY" != "true" ]]; then
-            echo "Configure updater keys, or explicitly enable an installer-only draft with OPENSPEEK_ALLOW_INSTALLER_ONLY=true."
+            echo "Configure updater keys, or allow an installer-only draft in a manual run or with OPENSPEEK_ALLOW_INSTALLER_ONLY=true."
             exit 1
           fi
           if [[ -n "$OPENSPEEK_UPDATE_KEY" ]]; then
@@ -81,10 +86,22 @@ jobs:
             desktop/package-lock.json
             desktop/ui/package-lock.json
       - run: rustup toolchain install stable --profile minimal
+      - name: Install pkgconf on macOS
+        if: runner.os == 'macOS'
+        run: command -v pkg-config || brew install pkgconf
+      - name: Install FFmpeg build tools on Windows
+        if: runner.os == 'Windows'
+        id: msys2
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        with:
+          msystem: UCRT64
+          install: make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf
       - run: npm ci --prefix desktop
       - run: npm ci --prefix desktop/ui
       - run: npm --prefix desktop/ui test
       - run: npm --prefix desktop run prepare-runtime
+        env:
+          OPENSPEEK_MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
       - run: cargo +stable test --locked --manifest-path desktop/src-tauri/Cargo.toml
       - run: node desktop/scripts/release.cjs configure
       - name: Import Windows signing certificate

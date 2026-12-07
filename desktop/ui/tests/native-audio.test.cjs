@@ -3,9 +3,60 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync('public/static/native.js', 'utf8');
-const fn = source.slice(source.indexOf('async function nativeRecordingSignals'), source.indexOf('async function refreshAudioDeviceLists'));
+const fn = source.slice(source.indexOf('async function findStereoPcmData'), source.indexOf('async function refreshAudioDeviceLists'));
 const detectSignals = vm.runInNewContext(`${fn}\nnativeRecordingSignals`);
 const detect = samples => detectSignals(new Blob([samples]));
+
+test('dictation polls the recorded audio job and copies only its own transcript', async () => {
+  const app = fs.readFileSync('public/static/app.js', 'utf8');
+  const status = {};
+  const requests = [];
+  const commands = [];
+  const pendingAudioJob = { id: 'meeting-job' };
+  const signal = new AbortController().signal;
+  const responses = [
+    new Response(JSON.stringify({ job_id: 'dictation-job' }), { status: 202 }),
+    new Response(JSON.stringify({ status: 'processing' }), { status: 202 }),
+    Response.json({ status: 'success', transcription: ' Пробная диктовка ' }),
+  ];
+  const context = {
+    API_BASE_URL: '', AUDIO_JOB_ENDPOINT: '/api/analyze_audio/jobs',
+    document: { getElementById: id => id === 'callRecordBtn' ? { disabled: false } : status, addEventListener() {} },
+    window: { async __openSpeekInvoke(name, options) {
+      commands.push([name, options]);
+      if (name === 'stop_recording') return { recording_id: 'dictation-recording' };
+    } },
+    FormData, DEFAULT_CALL_PARTICIPANTS: 2, callRecordingPendingRead: false, pendingAudioJob,
+    selectedMicrophone: () => null,
+    requestTimeoutSignal: () => signal,
+    setTimeout: resolve => resolve(),
+    async fetch(url, options) {
+      assert.equal(options.signal, signal);
+      requests.push([url, options]);
+      return responses.shift();
+    },
+  };
+  const jobFunctions = app.slice(app.indexOf('async function submitAudioJob'), app.indexOf('function currentTranscriptExportSource'));
+  vm.runInNewContext(`${jobFunctions}\n${source}`, context);
+  await context.toggleNativeDictation();
+  await context.toggleNativeDictation();
+
+  assert.deepEqual(requests.map(([url, options]) => [url, options.method || 'GET']), [
+    ['/api/recording/dictation-recording/jobs', 'POST'],
+    ['/api/analyze_audio/jobs/dictation-job', 'GET'],
+    ['/api/analyze_audio/jobs/dictation-job', 'GET'],
+  ]);
+  assert.deepEqual(JSON.parse(requests[0][1].body), {
+    transcription_mode: 'local', source_kind: 'dictation', transcribe_only: 'true',
+  });
+  assert.deepEqual(commands.map(([name]) => name), [
+    'prepare_dictation_paste', 'start_recording', 'stop_recording', 'complete_dictation', 'discard_recording',
+  ]);
+  assert.equal(commands[3][1].text, 'Пробная диктовка');
+  assert.equal(commands[4][1].recordingId, 'dictation-recording');
+  assert.equal(context.pendingAudioJob, pendingAudioJob);
+});
+
 function wave(left, right) {
   const frames = 48000;
   const data = Buffer.alloc(44 + frames * 4);
@@ -23,11 +74,22 @@ test('detects signal in each WAV channel independently', async () => {
   assert.equal(await detect(Buffer.alloc(10)), null);
 });
 
-function callRecordingContext(samples, mode, consent = false, participantCount = 2) {
+test('finds the audio data after an odd-sized metadata chunk', async () => {
+  const plain = wave(0, 1000);
+  const extra = Buffer.from([0x4c, 0x49, 0x53, 0x54, 3, 0, 0, 0, 97, 98, 99, 0]);
+  const padded = Buffer.concat([plain.subarray(0, 36), extra, plain.subarray(36)]);
+  padded.writeUInt32LE(padded.length - 8, 4);
+  const signal = await detect(padded);
+  assert.equal(signal.mic, false);
+  assert.equal(signal.system, true);
+  assert.ok(signal.waveform.every(level => level > 0));
+});
+
+function callRecordingContext(samples, participantCount = 2) {
   const elements = Object.fromEntries(['callRecordBtn', 'nativeDictationStatus', 'recordingStatus', 'audioPlayback']
     .map(id => [id, { disabled: false, value: 'default', textContent: '', style: {} }]));
   const commands = [];
-  const analyses = [];
+  const playback = [];
   const context = {
     document: { getElementById: id => elements[id] },
     window: { __openSpeekInvoke: async (name, args) => {
@@ -35,48 +97,56 @@ function callRecordingContext(samples, mode, consent = false, participantCount =
       if (name === 'start_recording') return { system_capture: true };
     } },
     fetchRecordedAudio: async () => new Blob([samples], { type: 'audio/wav' }),
-    showSystemAudioState() {}, clearRecordingPlayback() {}, setCallRecordButton() {}, updatePrimaryActionState() {},
+    showSystemAudioState() {}, clearRecordingPlayback() {}, updatePrimaryActionState() {},
+    callVoice: {
+      start() {}, finish() {}, reset() {},
+      review(waveform) { this.reviewing = true; playback.push(['review', Array.from(waveform)]); },
+      togglePlayback() { playback.push(['play']); },
+    },
     dictationBusy: false, callRecordingPendingRead: false, callRecordingActive: false, dictationRecording: false,
-    analysisInProgress: false, MIN_RECORDING_BYTES: 2048,
-    transcriptionModeSelect: { value: mode }, LOCAL_TRANSCRIPTION_MODE: 'local',
+    MIN_RECORDING_BYTES: 2048,
     nativeRecordingSignals: detectSignals, Blob, URL: { createObjectURL: () => 'blob:recording' },
-    hasCloudTranscriptionConsent: () => consent,
     selectedMicrophone: () => null,
-    loadCallParticipantCount: () => participantCount,
-    startAnalysis: (transcribeOnly, sourceMode) => analyses.push([transcribeOnly, sourceMode]),
+    getCallParticipantCount: () => participantCount,
   };
   const adapter = source.slice(source.indexOf('async function toggleCallRecording'), source.indexOf('async function toggleNativeDictation'));
   vm.runInNewContext(adapter, context);
-  return { context, elements, commands, analyses };
+  return { context, elements, commands, playback };
 }
 
-test('local call opens the recording transcript even when only the microphone has signal', async () => {
-  const { context, elements, commands, analyses } = callRecordingContext(wave(1000, 0), 'local');
+test('a microphone-only call can be reviewed and played from the same control', async () => {
+  const { context, elements, commands, playback } = callRecordingContext(wave(1000, 0));
+  await context.toggleCallRecording();
   await context.toggleCallRecording();
   await context.toggleCallRecording();
   assert.deepEqual(commands.map(([name]) => name), ['start_recording', 'stop_recording', 'archive_recording']);
   assert.equal(commands[0][1], 'meeting');
-  assert.deepEqual(analyses, [[true, 'record']]);
+  assert.deepEqual(playback.map(([mode]) => mode), ['review', 'play']);
+  assert.equal(playback[0][1].length, 48);
+  assert.ok(playback[0][1].every(level => level > 0));
   assert.equal(context.recordedSpeakerLayout, 'mixed');
   assert.equal(elements.audioPlayback.src, 'blob:recording');
   assert.match(elements.recordingStatus.textContent, /Системный звук не подтверждён/);
 });
 
-test('call waits for manual cloud consent and keeps stereo for later analysis', async () => {
-  const { context, elements, analyses } = callRecordingContext(wave(1000, 1000), 'cloud');
+test('call keeps stereo while waiting for the user to start processing', async () => {
+  const { context, playback } = callRecordingContext(wave(1000, 1000));
   await context.toggleCallRecording();
   await context.toggleCallRecording();
-  assert.deepEqual(analyses, []);
+  assert.equal(playback[0][0], 'review');
   assert.equal(context.recordedSpeakerLayout, 'rm_left_employee_right');
-  assert.match(elements.recordingStatus.textContent, /запустите анализ вручную/);
 });
 
 test('a group call keeps its microphone channel when system audio is silent', async () => {
-  const { context, elements, analyses } = callRecordingContext(wave(1000, 0), 'local', false, 3);
+  const { context, elements, playback } = callRecordingContext(wave(1000, 0), 3);
+  const invoke = context.window.__openSpeekInvoke;
+  context.window.__openSpeekInvoke = async (name, args) => {
+    if (name === 'start_recording') context.getCallParticipantCount = () => 2;
+    return invoke(name, args);
+  };
   await context.toggleCallRecording();
-  context.loadCallParticipantCount = () => 2;
   await context.toggleCallRecording();
-  assert.deepEqual(analyses, [[true, 'record']]);
+  assert.equal(playback[0][0], 'review');
   assert.equal(context.recordedSpeakerLayout, 'rm_left_employee_right');
   assert.equal(context.recordedParticipantCount, 3);
   assert.match(elements.recordingStatus.textContent, /Системный звук не подтверждён/);
@@ -84,7 +154,7 @@ test('a group call keeps its microphone channel when system audio is silent', as
 
 test('retries fetching a finished recording without starting or stopping another call', async () => {
   const samples = wave(1000, 0);
-  const { context, elements, commands, analyses } = callRecordingContext(samples, 'local');
+  const { context, elements, commands, playback } = callRecordingContext(samples);
   context.fetchRecordedAudio = async () => { throw new Error('transfer failed'); };
   await context.toggleCallRecording();
   await context.toggleCallRecording();
@@ -92,5 +162,28 @@ test('retries fetching a finished recording without starting or stopping another
   context.fetchRecordedAudio = async () => new Blob([samples]);
   await context.toggleCallRecording();
   assert.deepEqual(commands.map(([name]) => name), ['start_recording', 'stop_recording', 'archive_recording']);
-  assert.deepEqual(analyses, [[true, 'record']]);
+  assert.equal(playback[0][0], 'review');
+});
+
+test('keeps the stop control when a rejected stop leaves the native recording active', async () => {
+  const { context, elements, commands, playback } = callRecordingContext(wave(1000, 1000));
+  const invoke = context.window.__openSpeekInvoke;
+  let rejectStop = true;
+  context.window.__openSpeekInvoke = async (name, args) => {
+    if (name === 'stop_recording' && rejectStop) {
+      rejectStop = false;
+      throw new Error('stop interrupted');
+    }
+    return invoke(name, args);
+  };
+  await context.toggleCallRecording();
+  await context.toggleCallRecording();
+  assert.equal(context.callRecordingActive, true);
+  assert.equal(elements.callRecordBtn.disabled, false);
+  assert.match(elements.recordingStatus.textContent, /stop interrupted/);
+  await context.toggleCallRecording();
+  assert.deepEqual(commands.map(([name]) => name), [
+    'start_recording', 'call_recording_status', 'stop_recording', 'archive_recording',
+  ]);
+  assert.equal(playback[0][0], 'review');
 });
