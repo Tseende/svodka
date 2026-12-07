@@ -1,6 +1,12 @@
 name: Check svodka desktop
 
 on:
+  push:
+    branches: [developer]
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/check-openspeek-desktop.yml'
+      - '.github/workflows/release-openspeek-desktop.yml'
   pull_request:
     paths:
       - 'desktop/**'
