@@ -13,7 +13,7 @@ type DesktopWindow = Window & {
   __openSpeekReportTemplatesChanged?: () => Promise<void>;
 };
 const scripts = ['preferences-migration.js','history-utils.js','spring.js','vendor/marked.umd.js', ...['icons','markdown','nav','theme','analysis-preferences','selects','input-tabs','files','prefs','chat','feed','chat-reply','results','settings','report-templates'].map(x => `modules/${x}.js`), 'native.js', 'app.js', 'updates.js'];
-const settingsScripts = ['preferences-migration.js', 'spring.js', 'vendor/marked.umd.js', ...['icons','markdown','theme','settings-switch','analysis-preferences','selects','prefs','settings','report-templates','glossary'].map(x => `modules/${x}.js`), 'settings-window.js', 'modules/native-settings.js'];
+const settingsScripts = ['preferences-migration.js', 'spring.js', 'vendor/marked.umd.js', ...['icons','markdown','theme','settings-switch','analysis-preferences','selects','prefs','settings','report-templates'].map(x => `modules/${x}.js`), 'settings-window.js', 'modules/native-settings.js'];
 let started = false;
 const loadedScripts = new Set<string>();
 function publishHistoryQuery(query: string, immediate: boolean) {
@@ -68,7 +68,7 @@ export function Desktop({ html, settingsWindow = false }: { html: string; settin
       await listen('dictation-toggle', () => document.dispatchEvent(new CustomEvent('native-dictation-toggle')));
       await listen<string>('dictation-paste-result', event => {
         const status = document.getElementById('nativeDictationStatus');
-        if (status) status.textContent = event.payload === 'pasted' ? 'Диктовка вставлена и скопирована' : event.payload === 'permission' ? 'Диктовка скопирована. Для вставки разрешите универсальный доступ.' : 'Диктовка скопирована. Вставить текст не удалось.';
+        if (status) status.textContent = event.payload === 'pasted' ? 'Диктовка вставлена и скопирована' : event.payload === 'permission' ? 'Диктовка скопирована. Для вставки разрешите svodka управлять компьютером в настройках macOS → Конфиденциальность и безопасность → Универсальный доступ.' : 'Диктовка скопирована. Вставить текст не удалось.';
       });
       window.dispatchEvent(new Event('load'));
       const mount = document.getElementById('historyCommandMount');

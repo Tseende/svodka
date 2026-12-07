@@ -312,6 +312,17 @@ fn offline_media_transcription_over_http() {
             ]}))
             .send().await.unwrap().error_for_status().unwrap();
         let fixture = std::fs::read(Path::new(FILES).join("01-mono.ogg")).unwrap();
+        let dictation: Value = client.post(format!("{url}/api/analyze_audio"))
+            .bearer_auth("test-token")
+            .multipart(multipart::Form::new()
+                .text("source_kind", "dictation").text("transcribe_only", "true")
+                .part("file", multipart::Part::bytes(fixture.clone()).file_name("dictation.ogg")))
+            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        assert_eq!(dictation["metadata"]["diarization_status"], "disabled");
+        let text = dictation["segments"].as_array().unwrap().iter()
+            .map(|s| s["text"].as_str().unwrap()).collect::<Vec<_>>().join(" ");
+        assert!(!text.is_empty());
+        assert_eq!(dictation["transcription"], text);
         let endpoint = format!("{url}/api/analyze_audio/jobs");
         let started = client.post(&endpoint)
             .bearer_auth("test-token")

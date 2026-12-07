@@ -56,7 +56,6 @@ let feedProgressRun = null;
 let feedProgressCounter = 0;
 let feedHasTranscription = false;
 let feedStats = null;
-let feedGlossarySuggestions = [];
 let feedTranscriptionMeta = '';
 let feedExportSource = null;
 let feedSubtitleTiming = 'unavailable';
@@ -98,7 +97,6 @@ function feedReset() {
     feedProgressRun = null;
     feedHasTranscription = false;
     feedStats = null;
-    feedGlossarySuggestions = [];
     feedTranscriptionMeta = '';
     feedExportSource = null;
     feedSubtitleTiming = 'unavailable';
@@ -494,18 +492,6 @@ function feedShowTimedTranscript(body, segments) {
     body.replaceChildren(list);
 }
 
-function buildGlossarySuggestions(suggestions) {
-    const box = feedNode('details', 'glossary-suggestions');
-    box.appendChild(feedNode('summary', null, 'Возможные правки по словарю'));
-    box.appendChild(feedNode('p', null, 'Проверьте варианты по контексту. Для будущих расшифровок можно добавить подтверждённую замену в настройках словаря.'));
-    const list = feedNode('ul');
-    for (const suggestion of suggestions) {
-        list.appendChild(feedNode('li', null, `«${suggestion.found}» → «${suggestion.suggested}»`));
-    }
-    box.appendChild(list);
-    return box;
-}
-
 let feedTranscriptSequence = 0;
 
 function feedShowTranscription() {
@@ -530,7 +516,6 @@ function feedShowTranscription() {
         if (collapsed && wasAboveViewport) feedReveal(message);
     });
     wrap.append(body, toggle);
-    if (feedGlossarySuggestions.length) wrap.appendChild(buildGlossarySuggestions(feedGlossarySuggestions));
     const source = feedExportSource;
     const download = source && {
         formats: feedSubtitleTiming === 'unavailable' ? ['md', 'txt'] : ['srt', 'vtt', 'md', 'txt'],
@@ -718,14 +703,13 @@ function feedStart(text, sub) {
     resultsSection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
-function feedShowReport({ analysis, transcription, metadata, fresh, sourceLabel, sourceSub, exportSource, subtitleTiming, stats = null, suggestions = [] }) {
+function feedShowReport({ analysis, transcription, metadata, fresh, sourceLabel, sourceSub, exportSource, subtitleTiming, stats = null }) {
     if (!fresh) {
         feedReset();
         feedUser(sourceLabel, sourceSub);
     }
     feedHasTranscription = Boolean(transcription);
     feedStats = stats;
-    feedGlossarySuggestions = suggestions;
     const previousTranscript = feedEl.querySelector('.transcription-wrap .transcription-text');
     if (previousTranscript) feedVariantEls.transcription = previousTranscript.closest('.msg');
     const previousStats = feedEl.querySelector('.stats-wrap');

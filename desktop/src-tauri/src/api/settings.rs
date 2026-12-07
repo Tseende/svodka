@@ -230,6 +230,9 @@ impl Settings {
             }
             updates.insert(name, key.to_owned());
         }
+        if payload.get("disconnect_openrouter").and_then(Value::as_bool) == Some(true) {
+            updates.insert("OPENROUTER_API_KEY", String::new());
+        }
         let current = Self::config_from(&values);
         let text_models = match updates.get("DEEPSEEK_API_KEY") {
             Some(key) if !key.is_empty() => DEEPSEEK_MODELS,
@@ -393,10 +396,12 @@ mod secret_tests {
             if self.fail {
                 return Err("mock failure".into());
             }
-            self.values
-                .lock()
-                .unwrap()
-                .insert(name.into(), value.into());
+            let mut values = self.values.lock().unwrap();
+            if value.is_empty() {
+                values.remove(name);
+            } else {
+                values.insert(name.into(), value.into());
+            }
             Ok(())
         }
     }
@@ -424,6 +429,9 @@ mod secret_tests {
             store.get("OPENROUTER_API_KEY").unwrap().as_deref(),
             Some("new")
         );
+        let removed = settings.update(&json!({"disconnect_openrouter": true})).unwrap();
+        assert_eq!(removed["settings"]["openrouter_configured"], false);
+        assert!(store.get("OPENROUTER_API_KEY").unwrap().is_none());
         assert!(!std::fs::read_to_string(dir.path().join(".env"))
             .unwrap()
             .contains("new"));

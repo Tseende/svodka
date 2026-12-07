@@ -217,7 +217,7 @@ h3{font-size:14px;font-weight:500}
 .source-inputs{--source-input-height:206px}
 .mode-panel:not([hidden]){animation:fade-in .14s ease-out;min-block-size:var(--source-input-height)}
 #textInput{display:block;padding:12px;block-size:var(--source-input-height);min-block-size:var(--source-input-height);background:transparent;border-color:transparent}
-#textInput:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+@media (forced-colors:active){#textInput:focus-visible{outline:1px solid Highlight;outline-offset:-1px}}
 label{display:block;margin-bottom:6px;color:var(--muted);font-size:12px;font-weight:400}
 textarea,select{
   width:100%;border:1px solid var(--line);border-radius:var(--radius-field);
@@ -326,6 +326,8 @@ select:focus-visible,input:focus-visible,.custom-select-trigger:focus-visible,.c
 /* ── recording ──────────────────────────────────────────────────────────── */
 .recording-controls{display:grid;gap:10px;justify-items:center;align-content:center;min-block-size:var(--source-input-height);padding-block:12px;text-align:center}
 .device-pickers{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;width:100%;margin-bottom:10px;text-align:start}
+.system-audio-field{display:grid;align-content:start;gap:6px;color:var(--muted);font-size:12px}
+.system-audio-field strong{display:flex;align-items:center;min-height:40px;padding-inline:12px;border-radius:var(--radius-field);background:var(--field);color:var(--text);font-size:14px;font-weight:500}
 .recording-status:empty{display:none}
 .recording-status{color:var(--muted);font-size:12px;line-height:1.45}
 .recording-actions{display:flex;justify-content:flex-start}
@@ -663,9 +665,6 @@ select:focus-visible,input:focus-visible,.custom-select-trigger:focus-visible,.c
 .settings-surface>.settings-field+.settings-field{margin-top:0}
 .report-template-form{padding:18px;border:1px solid var(--line);border-radius:var(--radius-surface);background:var(--surface)}
 .report-template-fields{border:0;min-width:0}
-.report-template-meta{display:flex;align-items:flex-end;flex-wrap:wrap;gap:12px;margin-bottom:16px}
-.report-template-meta .settings-field{flex:1 1 220px;min-width:0;margin:0}
-.report-template-meta .btn{min-height:var(--settings-control-height)}
 .report-template-document{margin-top:16px;border:1px solid var(--line);border-radius:var(--radius-field);background:var(--field)}
 .report-template-toolbar{
   display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;
@@ -685,17 +684,21 @@ select:focus-visible,input:focus-visible,.custom-select-trigger:focus-visible,.c
 .report-template-preview.is-empty,.report-template-help{color:var(--muted);font-size:13px}
 .report-template-help{margin-top:8px}
 .report-template-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:16px}
-.report-template-actions #deleteReportTemplate{margin-inline-start:auto;color:var(--danger)}
 .report-template-form .settings-hint:empty{display:none}
 #settings-reports .settings-surface>.settings-field{border-block-end:1px solid var(--line)}
 .report-type-settings{border:0;min-width:0;margin-top:16px}
+.report-type-options h3{margin:18px 0 6px}
+#newReportTemplate{margin-top:12px}
 .report-type-settings legend{margin-bottom:6px;color:var(--text);font-size:14px;font-weight:550}
 .report-type-option{
-  display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;margin:0;
+  display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:12px;margin:0;
   min-height:46px;padding-block:6px;color:var(--text);font-size:13px;overflow-wrap:anywhere;cursor:pointer
 }
+.report-template-row-actions{display:flex;align-items:center;gap:2px}
+.report-template-row-actions [data-template-action="delete"]:is(:hover,:focus-visible){color:var(--danger)}
 .report-type-option+.report-type-option{border-block-start:1px solid var(--line)}
-.report-type-option:has(input:disabled){cursor:default}
+.report-type-toggle{display:flex;align-items:center;cursor:pointer}
+.report-type-toggle:has(input:disabled){cursor:default}
 .report-type-actions{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;margin-top:8px}
 .report-type-actions .settings-hint{margin:0}
 @media(max-width:700px){

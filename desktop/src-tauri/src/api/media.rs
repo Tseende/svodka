@@ -266,6 +266,9 @@ async fn analyze_uploaded_audio(state: AppState, fields: Fields, upload: Upload,
         0
     };
     let config = state.settings.config()?;
+    if mode == "cloud" && config.provider.openrouter_api_key.is_empty() {
+        return Err(ApiError::bad_request("Для облачной расшифровки подключите OpenRouter."));
+    }
     let report = if only {
         None
     } else {
@@ -273,7 +276,10 @@ async fn analyze_uploaded_audio(state: AppState, fields: Fields, upload: Upload,
     };
     let start = Instant::now();
     let upload = Arc::new(upload);
-    let diarization_mode = if !is_call {
+    let dictation = value(&fields, "source_kind", "") == "dictation";
+    let diarization_mode = if dictation {
+        None
+    } else if !is_call {
         Some(DiarizationMode::Mixed)
     } else if participant_count >= 3 {
         Some(if stereo {
@@ -426,6 +432,16 @@ async fn analyze_uploaded_audio(state: AppState, fields: Fields, upload: Upload,
                 .to_owned(),
         );
     }
+    if is_call && flag(&fields, "cleanup_transcript")? {
+        match correct_call_segments(&config, &result.segments).await {
+            Ok(corrected) => {
+                for (segment, text) in result.segments.iter_mut().zip(corrected) {
+                    segment.text = text;
+                }
+            }
+            Err(_) => warnings.push("Не удалось исправить текст звонка. Сохранена исходная расшифровка.".into()),
+        }
+    }
     let cues: Vec<_> = if result.segments.len() <= crate::export::MAX_SEGMENTS {
         let cues: Vec<_> = result.segments.iter()
             .filter_map(crate::export::Cue::from_segment)
@@ -496,7 +512,7 @@ async fn analyze_uploaded_audio(state: AppState, fields: Fields, upload: Upload,
             }
         })
         .collect::<Vec<_>>()
-        .join("\n");
+        .join(if dictation { " " } else { "\n" });
     // Near-miss words for review. Nothing is changed here: the user decides whether a
     // short abbreviation really is the dictionary term.
     let segments = std::mem::take(&mut result.segments);
@@ -572,6 +588,26 @@ async fn analyze_uploaded_audio(state: AppState, fields: Fields, upload: Upload,
             json!({"status":"success", "transcription":transcript, "segments":cues, "stats":stats, "suggestions":suggestions, "warnings":warnings, "metadata":metadata}),
         ))
     }
+}
+
+// Apply the edit atomically. Numbered turns let us reject a merged, missing
+// or reordered line before changing the transcript, subtitles or report input.
+async fn correct_call_segments(config: &settings::Config, segments: &[Segment]) -> Result<Vec<String>, String> {
+    let mut corrected = Vec::with_capacity(segments.len());
+    for chunk in segments.chunks(32) {
+        let input = chunk.iter().enumerate()
+            .map(|(i, segment)| format!("[{}] {}", i + 1, segment.text.split_whitespace().collect::<Vec<_>>().join(" ")))
+            .collect::<Vec<_>>().join("\n");
+        let result = providers::report(&config.provider, &input, "TranscriptCleanup", "", &config.analysis_model, None).await?;
+        let lines = result.content.lines().collect::<Vec<_>>();
+        if lines.len() != chunk.len() { return Err("Изменилось число реплик.".into()); }
+        for (i, line) in lines.into_iter().enumerate() {
+            let text = line.strip_prefix(&format!("[{}] ", i + 1))
+                .map(str::trim).filter(|s| !s.is_empty()).ok_or("Изменился порядок реплик.")?;
+            corrected.push(text.to_owned());
+        }
+    }
+    Ok(corrected)
 }
 
 fn extract_wav(

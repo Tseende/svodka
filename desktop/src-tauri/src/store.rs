@@ -109,6 +109,10 @@ impl Store {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS search_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;",
         )?;
+        if conn.execute("INSERT OR IGNORE INTO search_meta(key,value) VALUES ('default_report_templates','1')", [])? == 1 {
+            conn.execute("INSERT INTO report_templates(id,name,prompt) VALUES (-2,?,?),(-1,?,?)",
+                params!["Произвольный", crate::providers::ARBITRARY, "Встреча один на один", crate::providers::ONE_ON_ONE])?;
+        }
         let version: Option<String> = conn
             .query_row(
                 "SELECT value FROM search_meta WHERE key='index_version'",

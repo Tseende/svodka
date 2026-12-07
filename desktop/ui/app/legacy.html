@@ -86,7 +86,7 @@
                             <div class="recording-controls">
                                 <div class="device-pickers">
                                     <div><label for="microphoneSelect">Микрофон</label><select id="microphoneSelect"><option value="default">Микрофон по умолчанию</option></select></div>
-                                    <div id="systemAudioAvailability"></div>
+                                    <div class="system-audio-field"><span>Системный звук</span><strong id="systemAudioAvailability" role="status">Проверяем…</strong></div>
                                 </div>
                                 <div class="recording-actions">
                                     <button id="callRecordBtn" class="btn btn-record"><svg class="icon" aria-hidden="true"><use href="#i-player-record"></use></svg><span>Начать запись звонка</span></button>
@@ -121,7 +121,7 @@
                 <div class="source-settings">
                     <div class="setting-group">
                         <label for="analysisType">Тип анализа</label>
-                        <!-- report-type-options --><select id="analysisType"><option value="Arbitrary">Произвольный</option><option value="OneOnOne">Встреча один на один</option><option value="TranscriptCleanup">Правка расшифровки</option></select><!-- /report-type-options -->
+                        <select id="analysisType"></select>
                     </div>
                 </div>
             </section>

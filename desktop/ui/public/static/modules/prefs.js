@@ -102,10 +102,11 @@ function updatePrimaryActionState() {
         enabled = Boolean(recordedBlob);
     }
 
-    analyzeBtn.disabled = !enabled || callRecordingActive || analysisInProgress;
+    const busy = !enabled || callRecordingActive || analysisInProgress;
+    analyzeBtn.disabled = busy || !analysisType.value;
     clearBtn.disabled = callRecordingActive;
     const audioMode = currentInputMode !== 'text'
         && !(currentInputMode === 'upload' && isTextFile(selectedUploadFile));
     transcribeOnlyBtn.hidden = !audioMode;
-    transcribeOnlyBtn.disabled = analyzeBtn.disabled;
+    transcribeOnlyBtn.disabled = busy;
 }

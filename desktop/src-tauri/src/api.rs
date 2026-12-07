@@ -157,7 +157,7 @@ fn app_router(state: AppState) -> Router {
         .route("/api/health", get(health))
         .route("/api/recording/{id}", get(recording))
         .route("/api/recording/{id}/jobs", post(media::start_recording_job).layer(DefaultBodyLimit::max(MAX_FIELD)))
-        .route("/api/types", get(|| async { Json(json!({"types":{"Arbitrary":"Произвольный","OneOnOne":"Встреча один на один","TranscriptCleanup":"Правка расшифровки"}})) }))
+        .route("/api/types", get(report_types))
         .route("/api/lengths", get(|| async { Json(json!({"lengths":{"Bullet":"Буллиты","Short":"Коротко","Medium":"Средне","Long":"Подробно"}})) }))
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/analyze_text", post(analyze_text).layer(DefaultBodyLimit::max(MAX_FIELD)))
@@ -224,6 +224,21 @@ async fn health(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     })))
 }
 
+async fn report_types(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let templates = state.database(|db| db.list_templates()).await?;
+    let mut types = serde_json::Map::new();
+    for template in templates {
+        let key = match template["id"].as_i64() {
+            Some(-2) => "Arbitrary".into(),
+            Some(-1) => "OneOnOne".into(),
+            Some(id) => format!("Custom-{id}"),
+            None => continue,
+        };
+        types.insert(key, template["name"].clone());
+    }
+    Ok(Json(json!({"types":types})))
+}
+
 async fn get_settings(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     state.settings.snapshot().map(Json)
 }
@@ -236,10 +251,13 @@ async fn put_settings(
 }
 
 async fn prepare_asr(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
-    if state.asr.status()["state"] != "ready" && !state.preparing.swap(true, Ordering::AcqRel) {
+    if state.asr.status()["state"] == "ready" {
+        start_diarization_preparation(&state);
+    } else if !state.preparing.swap(true, Ordering::AcqRel) {
         tokio::task::spawn_blocking(move || {
-            if let Err(error) = state.asr.prepare() {
-                log::warn!("GigaAM asset preparation failed: {error}");
+            match state.asr.prepare() {
+                Ok(()) => start_diarization_preparation(&state),
+                Err(error) => log::warn!("GigaAM asset preparation failed: {error}"),
             }
             state.preparing.store(false, Ordering::Release);
         });
@@ -257,7 +275,7 @@ async fn asr_status(State(state): State<AppState>) -> Json<Value> {
     Json(status)
 }
 
-async fn prepare_diarization(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
+fn start_diarization_preparation(state: &AppState) {
     if state.diarization.status()["state"] != "ready"
         && !state.preparing_diarization.swap(true, Ordering::AcqRel)
     {
@@ -270,6 +288,10 @@ async fn prepare_diarization(State(state): State<AppState>) -> (StatusCode, Json
             preparing.store(false, Ordering::Release);
         });
     }
+}
+
+async fn prepare_diarization(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
+    start_diarization_preparation(&state);
     (StatusCode::ACCEPTED, Json(json!({"status":"accepted"})))
 }
 
@@ -383,8 +405,11 @@ impl ReportRequest {
     ) -> ApiResult<Self> {
         let analysis_type = value(fields, "analysis_type", "Arbitrary").to_owned();
         let template = match analysis_type.as_str() {
-            "Arbitrary" | "OneOnOne" => Value::Null,
-            "TranscriptCleanup" => json!({"name":"Правка расшифровки"}),
+            "Arbitrary" | "OneOnOne" => {
+                let id = if analysis_type == "Arbitrary" { -2 } else { -1 };
+                state.database(move |db| db.get_template(id)).await?
+                    .ok_or_else(|| ApiError::not_found("Шаблон отчёта удалён."))?
+            }
             name if name.starts_with("Custom-") => {
                 let id = name[7..]
                     .parse()
