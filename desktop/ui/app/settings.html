@@ -273,10 +273,10 @@
                             <div class="settings-row">
                                 <div>
                                     <label id="nativeShortcutLabel" for="nativeShortcut">Сочетание клавиш</label>
-                                    <p id="nativeShortcutHelp">Первое нажатие начинает запись, второе запускает локальную расшифровку.</p>
+                                    <p id="nativeShortcutHelp">Нажмите нужное сочетание или вставьте его, например Ctrl+Alt+K. Первое нажатие начинает диктовку, второе запускает расшифровку.</p>
                                 </div>
                                 <div class="settings-capture-controls">
-                                    <button type="button" class="btn btn-secondary btn-small" id="nativeShortcut" aria-labelledby="nativeShortcutLabel nativeShortcut" aria-describedby="nativeShortcutHelp" disabled>Загрузка…</button>
+                                    <input type="text" id="nativeShortcut" aria-describedby="nativeShortcutHelp" placeholder="Например, Ctrl+Alt+K" maxlength="80" autocomplete="off" spellcheck="false" disabled>
                                 </div>
                             </div>
                             <label class="settings-row">

@@ -25,6 +25,56 @@ test('transcription settings keep the local/cloud choice and omit device selecto
     assert.doesNotMatch(html, /id="(?:gigaamDevice|diarizationDevice)"/);
 });
 
+test('dictation shortcut accepts key presses and pasted combinations over a saved single key', async () => {
+    const html = fs.readFileSync('app/settings.html', 'utf8');
+    assert.match(html, /<input type="text" id="nativeShortcut"/);
+    const controls = new Map(['nativeShortcut', 'nativeAutoPaste', 'nativeShortcutSave'].map(id => [id, {
+        disabled: true,
+        handlers: {},
+        select() {},
+        addEventListener(event, handler) { this.handlers[event] = handler; },
+    }]));
+    const saved = [];
+    await vm.runInNewContext(fs.readFileSync('public/static/modules/native-settings.js', 'utf8'), {
+        document: { getElementById: id => controls.get(id) },
+        initSettingsSwitch: input => checked => { input.checked = checked; },
+        setSettingsFeedback() {},
+        setSettingsDirty() {},
+        window: { async __openSpeekInvoke(command, args) {
+            if (command === 'get_dictation_shortcut') return 'q';
+            if (command === 'get_auto_paste') return false;
+            saved.push(args.shortcut);
+            return args.shortcut;
+        } },
+    });
+    const input = controls.get('nativeShortcut');
+    const apply = controls.get('nativeShortcutSave');
+    assert.equal(input.value, 'q');
+    assert.equal(apply.disabled, true);
+
+    input.handlers.keydown({
+        code: 'KeyV', key: 'v', metaKey: true,
+        preventDefault: () => assert.fail('Paste must reach the text field'),
+    });
+    input.handlers.keydown({
+        code: 'Equal', key: '+', shiftKey: true,
+        preventDefault: () => assert.fail('Typing + must reach the text field'),
+    });
+    input.value = '⌘⇧ K';
+    input.handlers.input();
+    assert.equal(apply.disabled, false);
+    await apply.handlers.click();
+    assert.equal(input.value, 'Cmd+Shift+K');
+
+    input.handlers.keydown({
+        code: 'KeyU', key: 'г', ctrlKey: true, altKey: true,
+        preventDefault() {}, stopPropagation() {},
+    });
+    assert.equal(input.value, 'Ctrl+Alt+U');
+    await apply.handlers.click();
+    assert.deepEqual(saved, ['Cmd+Shift+K', 'Ctrl+Alt+U']);
+});
+
 test('desktop file actions work without inline handlers in the application markup', () => {
     const html = fs.readFileSync('app/legacy.html', 'utf8');
     const app = fs.readFileSync('public/static/app.js', 'utf8');

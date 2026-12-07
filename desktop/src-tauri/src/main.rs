@@ -26,7 +26,7 @@ use std::{net::TcpListener, path::PathBuf, sync::Mutex, time::Duration};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{Emitter, Manager};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use uuid::Uuid;
 
 #[derive(Clone, Serialize)]
@@ -285,18 +285,24 @@ fn get_dictation_shortcut(state: tauri::State<'_, ShortcutSetting>) -> Result<St
 #[tauri::command]
 fn set_dictation_shortcut(app: tauri::AppHandle, shortcut: String) -> Result<String, String> {
     if shortcut.len() > 80 || shortcut.is_empty() {
-        return Err("Invalid shortcut".into());
+        return Err("Введите сочетание клавиш.".into());
     }
+    let parsed = shortcut
+        .parse::<Shortcut>()
+        .map_err(|error| format!("Некорректное сочетание клавиш: {error}"))?;
     let state = app.state::<ShortcutSetting>();
     let mut previous = state.0.lock().map_err(|e| e.to_string())?;
-    if *previous == shortcut {
-        return Ok(shortcut);
+    if previous.parse::<Shortcut>().ok() == Some(parsed) {
+        return Ok(previous.clone());
+    }
+    if parsed.mods.is_empty() {
+        return Err("Добавьте Ctrl, Alt, Shift или ⌘.".into());
     }
     app.global_shortcut()
-        .register(shortcut.as_str())
+        .register(parsed)
         .map_err(|e| e.to_string())?;
     if let Err(e) = app.global_shortcut().unregister(previous.as_str()) {
-        let _ = app.global_shortcut().unregister(shortcut.as_str());
+        let _ = app.global_shortcut().unregister(parsed);
         return Err(e.to_string());
     }
     *previous = shortcut.clone();
