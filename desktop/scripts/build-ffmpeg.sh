@@ -11,9 +11,13 @@ if ! command -v pkg-config >/dev/null; then
 fi
 
 ldflags=-L../lame-src/libmp3lame/.libs
+ffmpeg_target=ffmpeg
 case "$(uname -s)" in
   Darwin) export MACOSX_DEPLOYMENT_TARGET=13.4 ;;
-  MINGW*|UCRT*) ldflags+=' -static' ;;
+  MINGW*|UCRT*)
+    ldflags+=' -static'
+    ffmpeg_target=ffmpeg.exe
+    ;;
 esac
 
 mkdir lame-src ffmpeg-src no-system-packages
@@ -35,4 +39,4 @@ cp ../lame-src/include/lame.h ../lame-include/lame/
   --disable-ffplay --disable-ffprobe --disable-avdevice --disable-encoders \
   --enable-encoder=pcm_s16le,libmp3lame --enable-libmp3lame \
   --extra-cflags=-I../lame-include --extra-ldflags="$ldflags"
-make -j"$jobs" ffmpeg
+make -j"$jobs" "$ffmpeg_target"

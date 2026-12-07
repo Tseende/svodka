@@ -4,7 +4,7 @@ svodka uses Tauri 2, a Rust backend and a statically exported Next.js UI. Instal
 
 ## Run from source
 
-On macOS, install the Xcode command line tools and `pkgconf` (`brew install pkgconf`). On Windows, install [MSYS2](https://www.msys2.org/) and run `pacman -S --needed make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf` in its UCRT64 terminal. Set `OPENSPEEK_MSYS2_ROOT` if MSYS2 is installed outside `C:\msys64`.
+On macOS, install the Xcode command line tools and `pkgconf` (`brew install pkgconf`). On Windows, install [MSYS2](https://www.msys2.org/) and run `pacman -S --needed diffutils make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf` in its UCRT64 terminal. Set `OPENSPEEK_MSYS2_ROOT` if MSYS2 is installed outside `C:\msys64`.
 
 Run these commands from the repository root:
 
