@@ -432,14 +432,14 @@ async fn analyze_uploaded_audio(state: AppState, fields: Fields, upload: Upload,
                 .to_owned(),
         );
     }
-    if is_call && flag(&fields, "cleanup_transcript")? {
-        match correct_call_segments(&config, &result.segments).await {
+    if should_correct_audio(&fields, &config.provider)? {
+        match correct_audio_segments(&config.provider, &result.segments).await {
             Ok(corrected) => {
                 for (segment, text) in result.segments.iter_mut().zip(corrected) {
                     segment.text = text;
                 }
             }
-            Err(_) => warnings.push("Не удалось исправить текст звонка. Сохранена исходная расшифровка.".into()),
+            Err(_) => warnings.push("Не удалось исправить текст. Сохранена исходная расшифровка.".into()),
         }
     }
     let cues: Vec<_> = if result.segments.len() <= crate::export::MAX_SEGMENTS {
@@ -590,24 +590,48 @@ async fn analyze_uploaded_audio(state: AppState, fields: Fields, upload: Upload,
     }
 }
 
+fn should_correct_audio(fields: &Fields, provider: &providers::ProviderSettings) -> ApiResult<bool> {
+    Ok(value(fields, "source_kind", "") != "dictation"
+        && flag(fields, "cleanup_transcript")?
+        && (!provider.deepseek_api_key.trim().is_empty()
+            || !provider.openrouter_api_key.trim().is_empty()))
+}
+
 // Apply the edit atomically. Numbered turns let us reject a merged, missing
 // or reordered line before changing the transcript, subtitles or report input.
-async fn correct_call_segments(config: &settings::Config, segments: &[Segment]) -> Result<Vec<String>, String> {
+async fn correct_audio_segments(
+    provider: &providers::ProviderSettings,
+    segments: &[Segment],
+) -> Result<Vec<String>, String> {
     let mut corrected = Vec::with_capacity(segments.len());
     for chunk in segments.chunks(32) {
-        let input = chunk.iter().enumerate()
+        let input = chunk
+            .iter()
+            .enumerate()
             .map(|(i, segment)| format!("[{}] {}", i + 1, segment.text.split_whitespace().collect::<Vec<_>>().join(" ")))
-            .collect::<Vec<_>>().join("\n");
-        let result = providers::report(&config.provider, &input, "TranscriptCleanup", "", &config.analysis_model, None).await?;
-        let lines = result.content.lines().collect::<Vec<_>>();
-        if lines.len() != chunk.len() { return Err("Изменилось число реплик.".into()); }
-        for (i, line) in lines.into_iter().enumerate() {
-            let text = line.strip_prefix(&format!("[{}] ", i + 1))
-                .map(str::trim).filter(|s| !s.is_empty()).ok_or("Изменился порядок реплик.")?;
-            corrected.push(text.to_owned());
-        }
+            .collect::<Vec<_>>()
+            .join("\n");
+        let result = providers::cleanup_transcript(provider, &input).await?;
+        corrected.extend(parse_corrected_lines(&result, chunk.len())?);
     }
     Ok(corrected)
+}
+
+fn parse_corrected_lines(content: &str, expected: usize) -> Result<Vec<String>, String> {
+    if content.lines().count() != expected {
+        return Err("Изменилось число реплик.".into());
+    }
+    content
+        .lines()
+        .enumerate()
+        .map(|(i, line)| {
+            line.strip_prefix(&format!("[{}] ", i + 1))
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| "Изменился порядок реплик или пропал текст.".into())
+        })
+        .collect()
 }
 
 fn extract_wav(
@@ -1118,6 +1142,38 @@ fn deduplicate(segments: Vec<Segment>) -> Vec<Segment> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transcript_cleanup_accepts_calls_and_files_without_requiring_a_report() {
+        let configured = providers::ProviderSettings {
+            openrouter_api_key: "test-key".into(),
+            ..Default::default()
+        };
+        let mut fields = Fields::from([
+            ("transcribe_only".into(), "true".into()),
+            ("cleanup_transcript".into(), "true".into()),
+        ]);
+        assert_eq!(should_correct_audio(&fields, &configured).ok(), Some(true));
+        fields.insert("source_kind".into(), "call_recording".into());
+        assert_eq!(should_correct_audio(&fields, &configured).ok(), Some(true));
+        assert_eq!(should_correct_audio(&fields, &Default::default()).ok(), Some(false));
+        fields.insert("source_kind".into(), "dictation".into());
+        assert_eq!(should_correct_audio(&fields, &configured).ok(), Some(false));
+        fields.remove("source_kind");
+        fields.insert("cleanup_transcript".into(), "false".into());
+        assert_eq!(should_correct_audio(&fields, &configured).ok(), Some(false));
+    }
+
+    #[test]
+    fn transcript_cleanup_rejects_changed_or_missing_line_numbers() {
+        assert_eq!(
+            parse_corrected_lines("[1] В общем, да.\n[2] …", 2).unwrap(),
+            vec!["В общем, да.", "…"],
+        );
+        assert!(parse_corrected_lines("[2] В общем, да.\n[1] …", 2).is_err());
+        assert!(parse_corrected_lines("[1] В общем, да.", 2).is_err());
+        assert!(parse_corrected_lines("[1] В общем, да.\n[2]  ", 2).is_err());
+    }
 
     #[test]
     fn audio_job_keeps_speaker_progress_separate_and_retains_it_on_completion() {

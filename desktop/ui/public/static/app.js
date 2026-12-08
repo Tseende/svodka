@@ -403,7 +403,6 @@ async function analyzeAudio(transcribeOnly, { recording, file }) {
         formData.append('file', recording, 'recording.wav');
         formData.append('speaker_layout', recordedSpeakerLayout);
         formData.append('source_kind', 'call_recording');
-        formData.append('cleanup_transcript', String(localStorage.getItem(CALL_CLEANUP_STORAGE_KEY) === 'true'));
         formData.append('participant_count', String(recordedParticipantCount ?? DEFAULT_CALL_PARTICIPANTS));
     } else if (file) {
         formData.append('file', file);
@@ -415,6 +414,7 @@ async function analyzeAudio(transcribeOnly, { recording, file }) {
     formData.append('length_mode', lengthMode?.value || 'Medium');
     formData.append('transcription_mode', transcriptionMode);
     formData.append('transcribe_only', transcribeOnly);
+    formData.append('cleanup_transcript', String(localStorage.getItem(CALL_CLEANUP_STORAGE_KEY) === 'true'));
     feedProgressStep('prepare', 'Передаём запись локальному сервису');
     return submitAudioJob(formData, isCallRecording ? callRecordingId : null);
 }

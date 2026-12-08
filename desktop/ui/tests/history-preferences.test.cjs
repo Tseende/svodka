@@ -181,7 +181,7 @@ test('stopped audio polling resumes the same background job and keeps the transc
 });
 
 
-test('transcript correction is requested only for call recordings after opt-in', async () => {
+test('transcript correction is requested for calls and uploaded media, even without a report', async () => {
     const source = fs.readFileSync('public/static/app.js', 'utf8');
     let preference = null;
     const analyze = vm.runInNewContext(
@@ -206,7 +206,8 @@ test('transcript correction is requested only for call recordings after opt-in',
     assert.equal(await analyze(true, { recording: audio }), 'false');
     preference = 'true';
     assert.equal(await analyze(true, { recording: audio }), 'true');
-    assert.equal(await analyze(false, { file: audio }), null);
+    assert.equal(await analyze(true, { file: audio }), 'true');
+    assert.equal(await analyze(false, { file: audio }), 'true');
     preference = 'false';
     assert.equal(await analyze(false, { recording: audio }), 'false');
 });
