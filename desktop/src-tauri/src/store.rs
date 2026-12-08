@@ -46,6 +46,10 @@ const HISTORY: &[&str] = &[
     "source_kind",
 ];
 
+pub(crate) fn is_v4_template(id: i64) -> bool {
+    (-12..=-3).contains(&id)
+}
+
 #[derive(Clone)]
 pub struct Store {
     path: PathBuf,
@@ -111,8 +115,14 @@ impl Store {
             "CREATE TABLE IF NOT EXISTS search_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;",
         )?;
         if conn.execute("INSERT OR IGNORE INTO search_meta(key,value) VALUES ('default_report_templates','1')", [])? == 1 {
-            conn.execute("INSERT INTO report_templates(id,name,prompt) VALUES (-2,?,?),(-1,?,?)",
+            conn.execute("INSERT OR IGNORE INTO report_templates(id,name,prompt) VALUES (-2,?,?),(-1,?,?)",
                 params!["Произвольный", crate::providers::ARBITRARY, "Встреча один на один", crate::providers::ONE_ON_ONE])?;
+        }
+        if conn.execute(
+            "INSERT OR IGNORE INTO search_meta(key,value) VALUES ('report_templates_v4','1')",
+            [],
+        )? == 1 {
+            conn.execute_batch(include_str!("store/report_templates_v4.sql"))?;
         }
         let version: Option<String> = conn
             .query_row(
@@ -346,7 +356,7 @@ impl Store {
     pub fn list_templates(&self) -> rusqlite::Result<Vec<Value>> {
         rows(
             &self.connect()?,
-            "SELECT * FROM report_templates ORDER BY id",
+            "SELECT * FROM report_templates ORDER BY CASE WHEN id IN (-2,-1) THEN 0 ELSE 1 END, id",
             [],
         )
     }
@@ -572,6 +582,42 @@ fn one<P: rusqlite::Params>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restores_v4_templates_once_and_preserves_existing_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("history.db"));
+        store.init().unwrap();
+        let count = || {
+            store.list_templates().unwrap().iter()
+                .filter(|row| row["id"].as_i64().is_some_and(is_v4_template))
+                .count()
+        };
+        assert_eq!(count(), 10);
+
+        let old_default = store
+            .save_template("Мой вариант", "Пользовательские инструкции", Some(-12))
+            .unwrap();
+        let custom = store
+            .save_template("Короткая еженедельная 1:1", "Мой собственный шаблон", None)
+            .unwrap();
+        let conn = store.connect().unwrap();
+        conn.execute("DELETE FROM report_templates WHERE id BETWEEN -11 AND -3", []).unwrap();
+        conn.execute("DELETE FROM search_meta WHERE key='report_templates_v4'", []).unwrap();
+        drop(conn);
+
+        store.init().unwrap();
+        assert_eq!(count(), 10);
+        assert_eq!(store.get_template(-12).unwrap(), Some(old_default));
+        assert_eq!(
+            store.get_template(custom["id"].as_i64().unwrap()).unwrap(),
+            Some(custom)
+        );
+        store.delete_template(-11).unwrap();
+        store.init().unwrap();
+        assert_eq!(count(), 9);
+    }
+
     fn test_store(label: &str) -> (Store, PathBuf) {
         let path = std::env::temp_dir().join(format!(
             "openspeek-store-{label}-{}-{}.sqlite",

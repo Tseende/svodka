@@ -25,10 +25,11 @@ test('transcription settings keep the local/cloud choice and omit device selecto
     assert.doesNotMatch(html, /id="(?:gigaamDevice|diarizationDevice)"/);
 });
 
-test('dictation shortcut accepts key presses and pasted combinations over a saved single key', async () => {
+test('dictation is opt-in and accepts a shortcut from Windows keys or the clipboard', async () => {
     const html = fs.readFileSync('app/settings.html', 'utf8');
     assert.match(html, /<input type="text" id="nativeShortcut"/);
-    const controls = new Map(['nativeShortcut', 'nativeAutoPaste', 'nativeShortcutSave'].map(id => [id, {
+    assert.match(html, /role="switch" id="nativeDictationEnabled" disabled/);
+    const controls = new Map(['nativeShortcut', 'nativeDictationEnabled', 'nativeAutoPaste', 'nativeShortcutSave'].map(id => [id, {
         disabled: true,
         handlers: {},
         select() {},
@@ -41,38 +42,52 @@ test('dictation shortcut accepts key presses and pasted combinations over a save
         setSettingsFeedback() {},
         setSettingsDirty() {},
         window: { async __openSpeekInvoke(command, args) {
-            if (command === 'get_dictation_shortcut') return 'q';
+            if (command === 'get_dictation_preferences') return { shortcut: 'q', enabled: false };
             if (command === 'get_auto_paste') return false;
-            saved.push(args.shortcut);
-            return args.shortcut;
+            assert.equal(command, 'set_dictation_preferences');
+            saved.push({ ...args.preferences });
+            return args.preferences;
         } },
     });
     const input = controls.get('nativeShortcut');
+    const enabled = controls.get('nativeDictationEnabled');
     const apply = controls.get('nativeShortcutSave');
     assert.equal(input.value, 'q');
+    assert.equal(enabled.checked, false);
     assert.equal(apply.disabled, true);
 
     input.handlers.keydown({
-        code: 'KeyV', key: 'v', metaKey: true,
+        code: 'KeyV', key: 'v', ctrlKey: true,
         preventDefault: () => assert.fail('Paste must reach the text field'),
+    });
+    input.handlers.keydown({
+        code: 'Insert', key: 'Insert', shiftKey: true,
+        preventDefault: () => assert.fail('Shift+Insert must reach the text field'),
     });
     input.handlers.keydown({
         code: 'Equal', key: '+', shiftKey: true,
         preventDefault: () => assert.fail('Typing + must reach the text field'),
     });
-    input.value = '⌘⇧ K';
-    input.handlers.input();
+    input.handlers.paste({
+        clipboardData: { getData: () => ' Ctrl + Alt + K\n' },
+        preventDefault() {},
+    });
     assert.equal(apply.disabled, false);
     await apply.handlers.click();
-    assert.equal(input.value, 'Cmd+Shift+K');
+    assert.equal(input.value, 'Ctrl+Alt+K');
 
+    enabled.checked = true;
+    enabled.handlers.input();
     input.handlers.keydown({
         code: 'KeyU', key: 'г', ctrlKey: true, altKey: true,
         preventDefault() {}, stopPropagation() {},
     });
     assert.equal(input.value, 'Ctrl+Alt+U');
     await apply.handlers.click();
-    assert.deepEqual(saved, ['Cmd+Shift+K', 'Ctrl+Alt+U']);
+    assert.deepEqual(saved, [
+        { shortcut: 'Ctrl+Alt+K', enabled: false },
+        { shortcut: 'Ctrl+Alt+U', enabled: true },
+    ]);
 });
 
 test('desktop file actions work without inline handlers in the application markup', () => {
@@ -165,6 +180,36 @@ test('stopped audio polling resumes the same background job and keeps the transc
     ]);
 });
 
+
+test('transcript correction is requested only for call recordings after opt-in', async () => {
+    const source = fs.readFileSync('public/static/app.js', 'utf8');
+    let preference = null;
+    const analyze = vm.runInNewContext(
+        `${source.slice(source.indexOf('async function analyzeAudio('), source.indexOf('const AUDIO_PHASE_STEPS'))}\nanalyzeAudio`,
+        {
+            FormData,
+            transcriptionModeSelect: { value: 'local' },
+            CLOUD_TRANSCRIPTION_MODE: 'cloud',
+            MIN_RECORDING_BYTES: 1,
+            recordedSpeakerLayout: 'mixed',
+            recordedParticipantCount: 2,
+            CALL_CLEANUP_STORAGE_KEY: 'openspeek.callTranscriptCleanup',
+            localStorage: { getItem: () => preference },
+            analysisType: { value: 'Arbitrary' },
+            lengthMode: { value: 'Medium' },
+            callRecordingId: 'native-recording',
+            feedProgressStep() {},
+            submitAudioJob: fields => fields.get('cleanup_transcript'),
+        },
+    );
+    const audio = new Blob(['wav bytes']);
+    assert.equal(await analyze(true, { recording: audio }), 'false');
+    preference = 'true';
+    assert.equal(await analyze(true, { recording: audio }), 'true');
+    assert.equal(await analyze(false, { file: audio }), null);
+    preference = 'false';
+    assert.equal(await analyze(false, { recording: audio }), 'false');
+});
 
 test('a native recording starts from disk and sends only analysis fields', async () => {
     const source = fs.readFileSync('public/static/app.js', 'utf8');

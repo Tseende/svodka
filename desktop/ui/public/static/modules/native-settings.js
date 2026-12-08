@@ -19,47 +19,70 @@ function normalizeShortcut(value) {
 
 (async () => {
     const shortcut = document.getElementById('nativeShortcut');
+    const enabled = document.getElementById('nativeDictationEnabled');
     const autoPaste = document.getElementById('nativeAutoPaste');
+    const setEnabledChecked = initSettingsSwitch(enabled);
     const setAutoPasteChecked = initSettingsSwitch(autoPaste);
     const apply = document.getElementById('nativeShortcutSave');
-    const shortcutField = { input: shortcut, get: 'get_dictation_shortcut', set: 'set_dictation_shortcut', param: 'shortcut', value: () => normalizeShortcut(shortcut.value) };
-    const fields = [
-        shortcutField,
-        { input: autoPaste, get: 'get_auto_paste', set: 'set_auto_paste', param: 'enabled', value: () => autoPaste.checked },
-    ];
     const invoke = window.__openSpeekInvoke;
     const status = 'nativeShortcutStatus';
     let saving = false;
+    let savedPreferences;
+    let savedAutoPaste;
+
+    function showPreferences(preferences, animate = true) {
+        savedPreferences = preferences;
+        shortcut.value = preferences.shortcut;
+        setEnabledChecked(preferences.enabled, animate);
+    }
+
+    function showAutoPaste(value, animate = true) {
+        savedAutoPaste = value;
+        setAutoPasteChecked(value, animate);
+    }
+
+    function editShortcut(value) {
+        shortcut.value = value;
+        shortcut.select();
+        updateFeedback();
+    }
 
     shortcut.addEventListener('focus', () => shortcut.select());
+    shortcut.addEventListener('paste', event => {
+        const text = event.clipboardData?.getData('text/plain');
+        if (!text) return;
+        event.preventDefault();
+        editShortcut(normalizeShortcut(text));
+    });
     shortcut.addEventListener('keydown', event => {
         if (event.isComposing || event.repeat) return;
         if (event.key === 'Escape') {
             event.preventDefault();
-            shortcut.value = shortcutField.saved;
-            shortcut.select();
-            updateFeedback();
+            editShortcut(savedPreferences.shortcut);
             return;
         }
         if (event.key === 'Tab' && !event.metaKey && !event.ctrlKey && !event.altKey) return;
-        if (event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && event.key.length === 1) return;
-        if ((event.metaKey || event.ctrlKey) && !event.altKey && /^Key[ACVXYZ]$/.test(event.code)) return;
+        const primaryModifier = event.metaKey || event.ctrlKey;
+        const editKey = /^Key[ACVXYZ]$/.test(event.code) || /^[acvxyz]$/i.test(event.key);
+        if (primaryModifier && !event.altKey && editKey) return;
+        if (event.shiftKey && !primaryModifier && !event.altKey && (event.key.length === 1 || event.key === 'Insert')) return;
         const value = shortcutFromKeyEvent(event);
         if (!value) return;
         event.preventDefault();
         event.stopPropagation();
-        shortcut.value = value;
-        shortcut.select();
-        updateFeedback();
+        editShortcut(value);
     });
 
     function sync() {
-        const dirty = fields.some(field => field.saved !== undefined && field.saved !== field.value());
-        const invalid = shortcutField.saved !== undefined && shortcutField.saved !== shortcutField.value()
-            && !shortcutField.value().includes('+');
+        const current = { shortcut: normalizeShortcut(shortcut.value), enabled: enabled.checked };
+        const shortcutChanged = savedPreferences !== undefined && savedPreferences.shortcut !== current.shortcut;
+        const preferencesChanged = Boolean(savedPreferences && (shortcutChanged || savedPreferences.enabled !== current.enabled));
+        const autoPasteChanged = savedAutoPaste !== undefined && savedAutoPaste !== autoPaste.checked;
+        const dirty = preferencesChanged || autoPasteChanged;
+        const invalid = shortcutChanged && !current.shortcut.includes('+');
         apply.disabled = saving || invalid || !dirty;
         setSettingsDirty('capture', dirty);
-        return { dirty, invalid };
+        return { current, preferencesChanged, autoPasteChanged, dirty, invalid };
     }
 
     function updateFeedback() {
@@ -67,42 +90,49 @@ function normalizeShortcut(value) {
         setSettingsFeedback(status, invalid ? 'Добавьте Ctrl, Alt, Shift или ⌘.' : dirty ? 'Есть несохранённые изменения.' : '', invalid);
     }
 
-    for (const { input } of fields) {
+    for (const input of [shortcut, enabled, autoPaste]) {
         input.addEventListener('input', updateFeedback);
     }
     apply.addEventListener('click', async () => {
+        if (apply.disabled) return;
         saving = true;
-        for (const field of fields) field.input.disabled = true;
-        sync();
+        shortcut.disabled = enabled.disabled = autoPaste.disabled = true;
+        const { current, preferencesChanged, autoPasteChanged } = sync();
         setSettingsFeedback(status, 'Применяем настройки…');
         const errors = [];
-        for (const field of fields) {
-            if (field.saved === undefined || field.saved === field.value()) continue;
+        if (preferencesChanged) {
             try {
-                field.saved = await invoke(field.set, { [field.param]: field.value() });
-                if (field.input === autoPaste) setAutoPasteChecked(field.saved);
-                else shortcut.value = field.saved;
+                showPreferences(await invoke('set_dictation_preferences', { preferences: current }));
             } catch (error) {
-                const label = field.input === autoPaste ? 'Автовставка' : 'Сочетание клавиш';
-                errors.push(`${label} — ${error.message || error}`);
+                errors.push(`Диктовка — ${error.message || error}`);
+            }
+        }
+        if (autoPasteChanged) {
+            try {
+                showAutoPaste(await invoke('set_auto_paste', { enabled: autoPaste.checked }));
+            } catch (error) {
+                errors.push(`Автовставка — ${error.message || error}`);
             }
         }
         saving = false;
-        for (const field of fields) field.input.disabled = field.saved === undefined;
+        enableLoadedControls();
         setSettingsFeedback(status, errors.join('. ') || 'Настройки применены.', errors.length > 0);
         sync();
     });
 
-    const results = await Promise.allSettled(fields.map(field => invoke(field.get)));
-    for (const [index, result] of results.entries()) {
-        if (result.status !== 'fulfilled') continue;
-        const field = fields[index];
-        field.saved = result.value;
-        if (field.input === autoPaste) setAutoPasteChecked(result.value, false);
-        else shortcut.value = result.value;
-        field.input.disabled = false;
+    function enableLoadedControls() {
+        shortcut.disabled = enabled.disabled = savedPreferences === undefined;
+        autoPaste.disabled = savedAutoPaste === undefined;
     }
-    const failed = results.some(result => result.status === 'rejected');
+
+    const [preferences, paste] = await Promise.allSettled([
+        invoke('get_dictation_preferences'),
+        invoke('get_auto_paste'),
+    ]);
+    if (preferences.status === 'fulfilled') showPreferences(preferences.value, false);
+    if (paste.status === 'fulfilled') showAutoPaste(paste.value, false);
+    enableLoadedControls();
+    const failed = savedPreferences === undefined || savedAutoPaste === undefined;
     setSettingsFeedback(status, failed ? 'Не удалось полностью загрузить настройки диктовки.' : '', failed);
     sync();
 })();

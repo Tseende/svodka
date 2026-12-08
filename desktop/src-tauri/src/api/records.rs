@@ -94,7 +94,7 @@ async fn save(State(state): State<AppState>, form: Multipart) -> ApiResult<Json<
     if !matches!(analysis_type, "Arbitrary" | "OneOnOne" | "TranscriptCleanup")
         && !analysis_type.strip_prefix("Custom-")
             .and_then(|id| id.parse::<i64>().ok())
-            .is_some_and(|id| id > 0)
+            .is_some_and(|id| id > 0 || crate::store::is_v4_template(id))
     {
         return Err(ApiError::invalid("Некорректный тип отчёта."));
     }

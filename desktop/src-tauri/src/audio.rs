@@ -12,7 +12,12 @@ use std::{
 };
 
 #[derive(Default, Clone)]
-pub struct AudioState(Arc<Mutex<Inner>>);
+pub struct AudioState(Arc<SharedState>);
+#[derive(Default)]
+struct SharedState {
+    inner: Mutex<Inner>,
+    dictation_enabled: AtomicBool,
+}
 #[derive(Default)]
 struct Inner {
     active: Option<Session>,
@@ -120,14 +125,44 @@ pub fn is_recording(state: &AudioState) -> bool {
     // A busy lock covers recording startup and other audio operations. Fail closed without blocking the UI event loop.
     state
         .0
+        .inner
         .try_lock()
         .map(|inner| inner.active.is_some() || inner.finalizing)
         .unwrap_or(true)
 }
 
+pub fn dictation_enabled(state: &AudioState) -> bool {
+    state.0.dictation_enabled.load(Ordering::Acquire)
+}
+
+pub fn set_dictation_enabled(state: &AudioState, enabled: bool) {
+    state.0.dictation_enabled.store(enabled, Ordering::Release);
+}
+
+pub fn configure_dictation(
+    state: &AudioState,
+    enabled: bool,
+    apply: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    // Keep dictation startup from racing with a change that would remove its stop shortcut.
+    let _guard = if !enabled && dictation_enabled(state) {
+        let message = || "Завершите диктовку, прежде чем её отключить.".to_owned();
+        let inner = state.0.inner.try_lock().map_err(|_| message())?;
+        if inner.active.as_ref().is_some_and(|session| !session.meeting) {
+            return Err(message());
+        }
+        Some(inner)
+    } else {
+        None
+    };
+    apply()?;
+    set_dictation_enabled(state, enabled);
+    Ok(())
+}
+
 pub fn begin_update(state: &AudioState) -> Result<(), String> {
     let message = || "Завершите запись или диктовку перед обновлением.".to_owned();
-    let mut inner = state.0.try_lock().map_err(|_| message())?;
+    let mut inner = state.0.inner.try_lock().map_err(|_| message())?;
     if inner.active.is_some() || inner.finalizing {
         return Err(message());
     }
@@ -136,7 +171,7 @@ pub fn begin_update(state: &AudioState) -> Result<(), String> {
 }
 
 pub fn end_update(state: &AudioState) {
-    if let Ok(mut inner) = state.0.lock() {
+    if let Ok(mut inner) = state.0.inner.lock() {
         inner.installing_update = false;
     }
 }
@@ -176,7 +211,10 @@ fn start_recording_blocking(
     if mode != "dictation" && mode != "meeting" {
         return Err("Unknown recording mode".into());
     }
-    let mut inner = state.0.lock().map_err(|e| e.to_string())?;
+    let mut inner = state.0.inner.lock().map_err(|e| e.to_string())?;
+    if mode == "dictation" && !dictation_enabled(state) {
+        return Err("Диктовка выключена.".into());
+    }
     if inner.installing_update {
         return Err("Подождите завершения обновления.".into());
     }
@@ -212,7 +250,7 @@ fn with_call_clock<T>(
     state: &AudioState,
     action: impl FnOnce(&mut CaptureClock) -> T,
 ) -> Result<T, String> {
-    let inner = state.0.try_lock().map_err(|e| e.to_string())?;
+    let inner = state.0.inner.try_lock().map_err(|e| e.to_string())?;
     let session = inner
         .active
         .as_ref()
@@ -251,14 +289,14 @@ pub async fn stop_recording(
 }
 fn stop_recording_blocking(state: &AudioState) -> Result<RecordingResult, String> {
     let session = {
-        let mut inner = state.0.lock().map_err(|e| e.to_string())?;
+        let mut inner = state.0.inner.lock().map_err(|e| e.to_string())?;
         let session = inner.active.take().ok_or("No active recording")?;
         inner.finalizing = true;
         session
     };
     let _ = session.stop.send(());
     let recorded = session.thread.join();
-    let mut inner = state.0.lock().map_err(|e| e.to_string())?;
+    let mut inner = state.0.inner.lock().map_err(|e| e.to_string())?;
     inner.finalizing = false;
     let recorded = recorded.map_err(|_| "Recording thread failed".to_string())??;
     let id = uuid::Uuid::new_v4();
@@ -278,7 +316,7 @@ pub fn finished_recording(
     state: &AudioState,
     id: &str,
 ) -> Result<Option<Arc<tempfile::NamedTempFile>>, String> {
-    let inner = state.0.lock().map_err(|error| error.to_string())?;
+    let inner = state.0.inner.lock().map_err(|error| error.to_string())?;
     Ok(inner
         .last_call
         .iter()
@@ -308,7 +346,7 @@ pub fn discard_recording(
     state: tauri::State<'_, AudioState>,
     recording_id: String,
 ) -> Result<(), String> {
-    let mut inner = state.0.lock().map_err(|e| e.to_string())?;
+    let mut inner = state.0.inner.lock().map_err(|e| e.to_string())?;
     let inner = &mut *inner;
     for slot in [&mut inner.last_call, &mut inner.last_dictation] {
         if slot
@@ -326,7 +364,7 @@ impl Drop for AudioState {
             return;
         }
         if let Some(lock) = Arc::get_mut(&mut self.0) {
-            if let Ok(inner) = lock.get_mut() {
+            if let Ok(inner) = lock.inner.get_mut() {
                 if let Some(s) = inner.active.take() {
                     let _ = s.stop.send(());
                     let _ = s.thread.join();
@@ -961,10 +999,32 @@ mod tests {
     }
 
     #[test]
+    fn disabled_dictation_cannot_start_recording() {
+        let state = AudioState::default();
+        assert!(!dictation_enabled(&state));
+        assert_eq!(
+            start_recording_blocking(&state, "dictation".into(), None)
+                .err()
+                .as_deref(),
+            Some("Диктовка выключена.")
+        );
+        assert!(configure_dictation(&state, true, || Err("Shortcut unavailable".into())).is_err());
+        assert!(!dictation_enabled(&state));
+        configure_dictation(&state, true, || Ok(())).unwrap();
+        assert!(dictation_enabled(&state));
+        let guard = state.0.inner.lock().unwrap();
+        assert!(configure_dictation(&state, false, || Ok(())).is_err());
+        assert!(dictation_enabled(&state));
+        drop(guard);
+        configure_dictation(&state, false, || Ok(())).unwrap();
+        assert!(!dictation_enabled(&state));
+    }
+
+    #[test]
     fn lifecycle_guard_treats_busy_audio_state_as_recording() {
         let state = AudioState::default();
         assert!(!is_recording(&state));
-        let guard = state.0.lock().unwrap();
+        let guard = state.0.inner.lock().unwrap();
         assert!(is_recording(&state));
         drop(guard);
         assert!(!is_recording(&state));
@@ -976,7 +1036,7 @@ mod tests {
         let (stop, stopped) = mpsc::channel();
         let (finishing, pending) = mpsc::channel();
         let (finish, release) = mpsc::channel();
-        state.0.lock().unwrap().active = Some(Session {
+        state.0.inner.lock().unwrap().active = Some(Session {
             meeting: true,
             stop,
             clock: Arc::new(Mutex::new(CaptureClock::new(Instant::now()))),
@@ -990,7 +1050,7 @@ mod tests {
         let result = thread::scope(|scope| {
             let stop = scope.spawn(|| stop_recording_blocking(&state));
             pending.recv().unwrap();
-            let finalizing = state.0.try_lock().map(|inner| inner.finalizing);
+            let finalizing = state.0.inner.try_lock().map(|inner| inner.finalizing);
             let start_blocked = finalizing.as_ref().is_ok_and(|value| *value)
                 && start_recording_blocking(&state, "meeting".into(), None).is_err();
             let update_blocked = begin_update(&state).is_err();
@@ -1019,12 +1079,12 @@ mod tests {
         let id = uuid::Uuid::new_v4();
         let file = tempfile::NamedTempFile::new().unwrap();
         let path = file.path().to_owned();
-        state.0.lock().unwrap().last_call = Some((id, Arc::new(file)));
+        state.0.inner.lock().unwrap().last_call = Some((id, Arc::new(file)));
         assert!(finished_recording(&state, "invalid").unwrap().is_none());
         let reader = finished_recording(&state, &id.to_string())
             .unwrap()
             .unwrap();
-        state.0.lock().unwrap().last_call = None;
+        state.0.inner.lock().unwrap().last_call = None;
         assert!(path.exists());
         drop(reader);
         assert!(!path.exists());

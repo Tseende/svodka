@@ -15,11 +15,12 @@ function animateCustomSelectOpening(menu, openUp) {
 
     function addFrame() {
         const [width, height, option] = springs.map(spring => spring.value);
-        const horizontal = (1 - clamp(width)) * 25;
-        const vertical = (1 - clamp(height)) * 100;
+        const scaleX = 0.5 + clamp(width) * 0.5;
+        const scaleY = clamp(height);
+        // Transform the panel and its shadow together so the shadow stays visible during opening.
         panelFrames.push({
-            clipPath: `inset(${openUp ? vertical : 0}% ${horizontal}% ${openUp ? 0 : vertical}% ${horizontal}% round var(--radius-surface))`,
-            transform: `translateY(${direction * (height - 1) * 4}px)`,
+            opacity: scaleY,
+            transform: `translateY(${direction * (height - 1) * 4}px) scale(${scaleX}, ${scaleY})`,
         });
         optionFrames.push({
             opacity: clamp(option),

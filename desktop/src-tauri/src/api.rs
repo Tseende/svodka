@@ -390,6 +390,7 @@ fn flag(fields: &Fields, key: &str) -> ApiResult<bool> {
 }
 
 struct ReportRequest {
+    number_transcript_lines: bool,
     analysis_type: String,
     label: Option<String>,
     prompt: Option<String>,
@@ -431,6 +432,9 @@ impl ReportRequest {
         .filter(|mode| *mode != "Standard")
         .unwrap_or("Medium");
         Ok(Self {
+            number_transcript_lines: template["id"]
+                .as_i64()
+                .is_some_and(crate::store::is_v4_template),
             analysis_type,
             length: length.into(),
             label: template["name"].as_str().map(str::to_owned),
@@ -444,6 +448,18 @@ impl ReportRequest {
         config: &settings::Config,
         text: &str,
     ) -> ApiResult<providers::AnalysisExecution> {
+        let numbered;
+        let text = if self.number_transcript_lines {
+            numbered = text
+                .lines()
+                .enumerate()
+                .map(|(index, line)| format!("[{}] {line}", index + 1))
+                .collect::<Vec<_>>()
+                .join("\n");
+            numbered.as_str()
+        } else {
+            text
+        };
         providers::report(
             &config.provider,
             text,

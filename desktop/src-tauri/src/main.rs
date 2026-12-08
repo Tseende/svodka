@@ -4,6 +4,7 @@ mod api;
 mod asr;
 mod audio;
 mod diarization;
+mod dictation_shortcut;
 mod export;
 mod glossary;
 #[cfg(target_os = "macos")]
@@ -26,7 +27,7 @@ use std::{net::TcpListener, path::PathBuf, sync::Mutex, time::Duration};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{Emitter, Manager};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::ShortcutState;
 use uuid::Uuid;
 
 #[derive(Clone, Serialize)]
@@ -275,43 +276,6 @@ fn copy_text(app: tauri::AppHandle, text: String) -> Result<(), String> {
     app.clipboard().write_text(text).map_err(|e| e.to_string())
 }
 
-struct ShortcutSetting(Mutex<String>);
-
-#[tauri::command]
-fn get_dictation_shortcut(state: tauri::State<'_, ShortcutSetting>) -> Result<String, String> {
-    Ok(state.0.lock().map_err(|e| e.to_string())?.clone())
-}
-
-#[tauri::command]
-fn set_dictation_shortcut(app: tauri::AppHandle, shortcut: String) -> Result<String, String> {
-    if shortcut.len() > 80 || shortcut.is_empty() {
-        return Err("Введите сочетание клавиш.".into());
-    }
-    let parsed = shortcut
-        .parse::<Shortcut>()
-        .map_err(|error| format!("Некорректное сочетание клавиш: {error}"))?;
-    let state = app.state::<ShortcutSetting>();
-    let mut previous = state.0.lock().map_err(|e| e.to_string())?;
-    if previous.parse::<Shortcut>().ok() == Some(parsed) {
-        return Ok(previous.clone());
-    }
-    if parsed.mods.is_empty() {
-        return Err("Добавьте Ctrl, Alt, Shift или ⌘.".into());
-    }
-    app.global_shortcut()
-        .register(parsed)
-        .map_err(|e| e.to_string())?;
-    if let Err(e) = app.global_shortcut().unregister(previous.as_str()) {
-        let _ = app.global_shortcut().unregister(parsed);
-        return Err(e.to_string());
-    }
-    *previous = shortcut.clone();
-    let data = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
-    std::fs::write(data.join("shortcut.txt"), &shortcut).map_err(|e| e.to_string())?;
-    Ok(shortcut)
-}
-
 fn folder_file(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Ok(app
         .path()
@@ -540,9 +504,8 @@ fn main() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _, event| {
                     if event.state() == ShortcutState::Pressed
-                        && !app
-                            .get_webview_window(SETTINGS_WINDOW)
-                            .is_some_and(|window| window.is_focused().unwrap_or(false))
+                        && audio::dictation_enabled(&app.state())
+                        && !dictation_shortcut::settings_focused(app)
                     {
                         let _ = app.emit("dictation-toggle", ());
                     }
@@ -594,17 +557,7 @@ fn main() {
                 tray = tray.icon(icon.clone());
             }
             tray.build(app)?;
-            let default_shortcut = "CommandOrControl+Shift+Space".to_string();
-            let stored = std::fs::read_to_string(app.path().app_data_dir()?.join("shortcut.txt"))
-                .unwrap_or_default();
-            let shortcut =
-                if !stored.is_empty() && app.global_shortcut().register(stored.as_str()).is_ok() {
-                    stored
-                } else {
-                    app.global_shortcut().register(default_shortcut.as_str())?;
-                    default_shortcut
-                };
-            app.manage(ShortcutSetting(Mutex::new(shortcut)));
+            dictation_shortcut::init(app.handle())?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -618,8 +571,8 @@ fn main() {
             prepare_dictation_paste,
             complete_dictation,
             cancel_dictation_paste,
-            get_dictation_shortcut,
-            set_dictation_shortcut,
+            dictation_shortcut::get_dictation_preferences,
+            dictation_shortcut::set_dictation_preferences,
             recording_folder,
             choose_recording_folder,
             clear_recording_folder,
@@ -652,11 +605,19 @@ fn main() {
             }
             tauri::RunEvent::WindowEvent {
                 label,
+                event: tauri::WindowEvent::Focused(focused),
+                ..
+            } if label == SETTINGS_WINDOW => {
+                dictation_shortcut::settings_focus_changed(app, focused);
+            }
+            tauri::RunEvent::WindowEvent {
+                label,
                 event: tauri::WindowEvent::Destroyed,
                 ..
             } if label == SETTINGS_WINDOW => {
                 let guard = app.state::<SettingsExitGuard>();
                 guard.dirty.store(false, std::sync::atomic::Ordering::Release);
+                dictation_shortcut::settings_focus_changed(app, false);
             }
             tauri::RunEvent::ExitRequested { api, code, .. }
                 if code != Some(tauri::RESTART_EXIT_CODE) =>

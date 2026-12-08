@@ -107,6 +107,14 @@ fn report_template_preserves_markdown_whitespace() {
         let listed: Value = listed.json().await.unwrap();
         let templates = listed["templates"].as_array().unwrap();
         assert!(templates.contains(&saved["template"]));
+        let screening = templates.iter().find(|row| row["id"] == -12).unwrap();
+        assert!(screening["prompt"].as_str().unwrap().starts_with("Ты помощник рекрутера."));
+        client.post(format!("{url}/api/save_analysis")).bearer_auth("test-token")
+            .multipart(multipart::Form::new()
+                .text("analysis_type", "Custom--12")
+                .text("length_mode", "Medium")
+                .text("analysis_result", "Итоги встречи"))
+            .send().await.unwrap().error_for_status().unwrap();
         let builtin = templates.iter().find(|t| t["name"] == "Произвольный").unwrap();
         let id = builtin["id"].as_i64().unwrap();
         let row = format!("{endpoint}/{id}");
