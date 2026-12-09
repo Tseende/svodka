@@ -5,7 +5,7 @@ Record a conversation. Find the exact words. Check what was agreed.</p>
 
 <p align="center"><strong>Установщики / Installers</strong><br>
 Windows x64 (.exe) · Mac с чипом Apple / Apple Silicon (.dmg) · Mac Intel (.dmg)<br>
-<sub>Ожидают публикации v1.0.0 · Available once v1.0.0 is published</sub><br>
+<sub>Ожидают публикации v1.0.1 · Available once v1.0.1 is published</sub><br>
 <a href="https://github.com/Tseende/svodka/releases">Все релизы / All releases</a></p>
 
 <p align="center"><sub>macOS 13.4+ · MIT</sub></p>
