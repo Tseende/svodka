@@ -121,5 +121,5 @@ npm --prefix desktop run dev
 
 ---
 
-**Автор / Author:** [Jean Petkov](https://github.com/Tseende) · **Лицензия / License:** [MIT](LICENSE)<br>
+**Лицензия / License:** [MIT](LICENSE)<br>
 У моделей и сторонних компонентов свои лицензии. / Models and third-party components have their own licenses.
