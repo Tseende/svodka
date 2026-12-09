@@ -1,59 +1,61 @@
-# Svodka
+<h1 align="center">Svodka</h1>
 
-**Сделайте расшифровку встречи, аудио или видео, не отправляя запись в облако.**<br>
-**Transcribe meetings, audio, and video without sending the recording to the cloud.**
+<p align="center"><strong>Запишите разговор. Найдите нужную реплику. Проверьте договорённость.</strong><br>
+Record a conversation. Find the exact words. Check what was agreed.</p>
 
-Windows x64 · macOS 13.4+ (Apple Silicon / Intel)
+<p align="center">Windows x64 · macOS 13.4+ (Apple Silicon / Intel) · MIT</p>
 
-[Русский](#ru) · [English](#en) · [GitHub Releases](https://github.com/Tseende/svodka/releases)
+<p align="center">
+  <a href="https://github.com/Tseende/svodka/releases"><strong>Скачать / Releases</strong></a> ·
+  <a href="#ru">Русский</a> · <a href="#en">English</a> ·
+  <a href="https://github.com/Tseende/svodka/issues">Issues</a>
+</p>
+
+<p align="center"><img src="docs/media/svodka-demo.gif" alt="Демо: импорт, локальная расшифровка и экспорт / Demo: import, on-device transcription and export"></p>
+
+<p align="center"><sub>Демо интерфейса в браузере на синтетической записи · Browser demo with synthetic audio</sub></p>
 
 <a name="ru"></a>
 
 ## Русский
 
-Svodka записывает звонки, расшифровывает аудио и видео и позволяет найти нужную реплику по тексту и таймкоду. Аудио можно обработать целиком на устройстве. После первой загрузки моделей для этого не нужны интернет, API-ключ или отдельный сервер.
+**Svodka** записывает созвоны и расшифровывает аудио и видео на компьютере. После первой загрузки моделей для локальной расшифровки не нужны интернет или API-ключ. Если нужен протокол встречи, можно отдельно подключить OpenRouter или DeepSeek.
 
-- **Запись и импорт:** микрофон и системный звук, аудио- и видеофайлы, диктовка по горячей клавише.
-- **Текст, с которым можно работать:** метки говорящих, таймкоды, поиск по истории и экспорт в TXT, Markdown, SRT или VTT. Субтитры доступны, если у записи есть таймкоды.
-- **Отчёт и чат по встрече:** необязательные облачные функции через OpenRouter или DeepSeek.
+### Что можно сделать
 
-### Как попробовать
+- **Записать созвон или открыть файл.** Запись захватывает микрофон и системный звук. Можно также импортировать готовое аудио или видео. Диктовка по горячей клавише включается отдельно.
+- **Найти, кто и что сказал.** Расшифровка сохраняет таймкоды и метки говорящих. По истории можно искать фразы; текст и субтитры можно экспортировать в TXT, Markdown, SRT и VTT. Для субтитров нужны таймкоды.
+- **Подготовить отчёт.** Выберите готовый шаблон под задачу: итоги встречи, 1:1, онбординг, интервью или сбор требований. Можно добавить свой шаблон или задать вопрос по встрече в чате. Эти функции требуют подключения провайдера.
 
-1. Скачайте установщик из [Releases](https://github.com/Tseende/svodka/releases), если он уже опубликован: `.exe` для Windows или `.dmg` для вашей версии Mac. Если релиза ещё нет, [запустите из исходников](#ru-source).
-2. Откройте аудио или видео и нажмите **«Только расшифровать»**. Для первой загрузки моделей нужен интернет.
-3. Откройте результат: найдите фразу в расшифровке или экспортируйте текст и субтитры.
+### Быстрый старт
 
-На macOS для захвата системного звука нужно разрешение **«Запись экрана»**, для записи голоса — доступ к микрофону.
+1. Откройте [Releases](https://github.com/Tseende/svodka/releases) и выберите установщик: `.exe` для Windows x64, `.dmg` для Mac с чипом Apple (M‑серия) или Intel. Если готового релиза ещё нет, [запустите из исходников](#ru-source).
+2. Импортируйте аудио или видео и нажмите **«Только расшифровать»**. При первом запуске нужен интернет для загрузки локальных моделей.
+3. Откройте расшифровку, найдите нужный фрагмент или экспортируйте результат. Хотите оставить обработку на устройстве? Не включайте облачную расшифровку и облачную правку текста.
 
-### Как это работает
+Для записи на macOS разрешите доступ к микрофону и **«Запись экрана»** для системного звука. Для вставки диктовки в другие приложения может понадобиться разрешение **«Универсальный доступ»**.
 
-![Путь записи в Svodka: локальная обработка аудио, расшифровка, история и необязательный облачный отчёт](docs/images/svodka-pipeline-ru.svg)
+### Что остаётся на устройстве
 
-Из видео извлекается первая звуковая дорожка. **GigaAM v4** переводит речь в текст, а **Nemotron 3** разделяет говорящих в загруженных файлах и групповых звонках от трёх участников. В звонке на двоих Svodka различает микрофон и собеседника по каналам. Если модель разделения речи не сработает, расшифровка всё равно останется доступна.
-
-| Режим | Что отправляется провайдеру |
+| Режим | Какие данные отправляются провайдеру |
 | --- | --- |
-| Локальная расшифровка | Ничего: запись обрабатывается на устройстве, история хранится в SQLite. |
-| Облачная расшифровка | Аудио в OpenRouter, только если выбран облачный режим и подтверждена отправка. |
-| Отчёт и чат | Текст встречи в OpenRouter или DeepSeek, в том числе если расшифровка была локальной. |
+| Локальная расшифровка без облачной правки | Никакие данные встречи. Аудио обрабатывается на устройстве, история хранится в локальной SQLite. |
+| Облачная расшифровка | Аудио передаётся OpenRouter после выбора облачного режима и подтверждения отправки. |
+| Отчёт, чат или включённая правка расшифровки | Текст отправляется настроенному провайдеру. Если облачная правка включена, она может работать и в режиме «Только расшифровать», даже когда аудио распознано локально. |
 
-### Почему я переписал приложение
+### Как устроена Svodka
 
-Первый прототип я собрал летом 2026 года на **Python и Electron**. Он позволил проверить сценарий целиком, но установщик был тяжёлым: вместе с приложением шёл Chromium, а Python-библиотеки приходилось докачивать. В простое прототип тоже потреблял больше памяти.
+![Схема обработки: запись или файл, локальная расшифровка, история и необязательный облачный отчёт](docs/images/svodka-pipeline-ru.svg)
 
-Я перенёс приложение на **Rust и Tauri 2**, с интерфейсом на **Next.js**. Установленной версии больше не нужен Python. В моём сравнении двух сборок размер установщика сократился **примерно с 220 до 60 МБ**. Это сравнение установщиков: веса локальных моделей скачиваются отдельно.
+**GigaAM v4** расшифровывает речь, **Silero VAD** помогает выделить участки со звуком речи, **Nemotron 3** разделяет говорящих в импортированных записях и групповых звонках. В звонке на двоих микрофон и собеседник различаются по каналам. Если разделение спикеров не сработало, текст всё равно сохраняется. Из импортированного видео используется первая звуковая дорожка.
 
-Главная архитектурная развилка: всё необходимое для получения текста работает локально, а отчёты и чат можно подключить отдельно. При сбое аппаратного ускорения Svodka повторяет локальную обработку на CPU.
-
-### Что проверено
-
-[GitHub Actions](https://github.com/Tseende/svodka/actions/runs/47702334386) прогнал тесты и собрал установщики для **Windows x64, macOS Apple Silicon и macOS Intel**. Один из тестов проверяет загрузку файла и реальную расшифровку GigaAM на [семи аудио- и видеопримерах русской речи](desktop/src-tauri/tests/fixtures/gigaam/README.md).
+Первый рабочий прототип я собрал летом 2026 года на **Python и Electron**. Установщик включал Chromium, а Python-библиотеки нужно было загружать отдельно. После перехода на **Rust, Tauri 2 и Next.js** установщик в моём сравнении уменьшился **примерно с 220 до 60 МБ**. Это размер установщика, а не приложения с моделями: веса загружаются отдельно. Пользователю не нужно устанавливать Python.
 
 <a name="ru-source"></a>
 
-### Запуск из исходников
+### Из исходников
 
-Нужны Node.js 22, Rust stable, [системные зависимости Tauri 2](https://v2.tauri.app/start/prerequisites/) и [инструменты сборки FFmpeg](desktop/README.md#run-from-source). Работайте из корня ветки с каталогом `desktop/`. Если его ещё нет в `main`, используйте ветку [`developer`](https://github.com/Tseende/svodka/tree/developer).
+Понадобятся Node.js 22, Rust stable и [системные зависимости Tauri](https://v2.tauri.app/start/prerequisites/). Перед запуском настройте [инструменты сборки FFmpeg для вашей ОС](desktop/README.md#run-from-source). Из корня репозитория:
 
 ```sh
 npm ci --prefix desktop
@@ -62,7 +64,7 @@ npm --prefix desktop run prepare-runtime
 npm --prefix desktop run dev
 ```
 
-[Тесты и упаковка](desktop/README.md) · [Устройство приложения](desktop/IMPLEMENTATION.md) · [Сообщить о проблеме](https://github.com/Tseende/svodka/issues)
+[Тесты и упаковка](desktop/README.md#verify-and-package) · [Устройство приложения](desktop/IMPLEMENTATION.md) · [Подписание и обновления](desktop/SIGNING.md)
 
 ---
 
@@ -70,49 +72,43 @@ npm --prefix desktop run dev
 
 ## English
 
-Svodka records calls, transcribes audio and video, and helps you find the exact moment someone said something. It can process the entire recording on your device. Once the local models are downloaded, you don’t need an internet connection, an API key, or a separate server to transcribe.
+**Svodka** records calls and transcribes audio and video on your computer. Once the models are downloaded, local transcription does not need an internet connection or an API key. Connect OpenRouter or DeepSeek separately if you want meeting reports or other optional AI features.
 
-- **Record and import:** capture the microphone and system audio, open audio and video files, or dictate with a keyboard shortcut.
-- **Work with the transcript:** speaker labels, timestamps, searchable history, and export to TXT, Markdown, SRT, or VTT. Subtitle export requires timing data.
-- **Get a report or ask about the meeting:** optional cloud features powered by OpenRouter or DeepSeek.
+### What you can do
 
-### Try it
+- **Record or import.** Capture your microphone and system audio during a call, or open an existing audio or video file. Hotkey dictation is opt-in.
+- **Find what was said.** Work with timestamped, speaker-labeled transcripts, search past meetings, or export to TXT, Markdown, SRT, and VTT. Subtitle export requires timestamps.
+- **Write up a meeting.** Use built-in templates for meeting notes, one-on-ones, onboarding, interviews, or requirements sessions. Add your own template or ask the meeting chat a question. These features require a connected provider.
 
-1. Download an installer from [Releases](https://github.com/Tseende/svodka/releases) when available: `.exe` for Windows or the `.dmg` that matches your Mac. If no release has been published, [run from source](#en-source).
-2. Open an audio or video file and choose the transcript-only action. The first model download requires an internet connection.
-3. Open the result to find a phrase, export the text, or save subtitles.
+### Quick start
 
-On macOS, grant **Screen Recording** permission to capture system audio and **Microphone** permission to record your voice.
+1. Open [Releases](https://github.com/Tseende/svodka/releases) and choose an installer: `.exe` for Windows x64 or the matching `.dmg` for Apple Silicon or Intel. If no release has been published, [run from source](#en-source).
+2. Import an audio or video file and choose the transcript-only action. The first run needs internet access to download the local models.
+3. Open the transcript, find a passage, or export your result. To keep the processing on your device, leave cloud transcription and cloud transcript correction off.
+
+On macOS, grant Microphone access to capture your voice and Screen Recording access to capture system audio. Pasting dictation into other apps may require Accessibility access.
+
+### What leaves the device
+
+| Mode | Data sent to a provider |
+| --- | --- |
+| Local transcription without cloud correction | No meeting data. Audio is processed on your device and history is stored in local SQLite. |
+| Cloud transcription | Audio goes to OpenRouter only after you select cloud mode and confirm the upload. |
+| Reports, meeting chat, or transcript correction | Text goes to the configured provider. When enabled, cloud correction can run even in transcript-only mode after local audio recognition. |
 
 ### How it works
 
-![Recording workflow in Svodka: on-device processing, transcript and local history, and optional cloud reports](docs/images/svodka-pipeline-en.svg)
+![Processing flow: recording or file, local transcription, history and optional cloud reports](docs/images/svodka-pipeline-en.svg)
 
-Svodka extracts the first audio track from imported video. **GigaAM v4** turns speech into text, and **Nemotron 3** separates speakers in imported files and calls with three or more participants. For a two-person call, the microphone and the other side are identified by their audio channels. If speaker separation fails, the transcript is still available.
+**GigaAM v4** recognizes speech, **Silero VAD** detects speech regions, and **Nemotron 3** separates speakers on imported recordings and group calls. In two-person calls, the microphone and the other side are identified by their audio channels. If speaker separation fails, the transcript remains available. Video imports use the first audio track.
 
-| Mode | What is sent to a provider |
-| --- | --- |
-| Local transcription | Nothing: the recording is processed on-device, and history is stored in SQLite. |
-| Cloud transcription | Audio goes to OpenRouter only if you select cloud mode and confirm the upload. |
-| Reports and chat | Meeting text goes to OpenRouter or DeepSeek, including when you transcribed the recording locally. |
-
-### Why I rewrote it
-
-I built the first prototype in summer 2026 with **Python and Electron**. It let me test the workflow end to end, but the installer bundled Chromium, Python packages had to be downloaded separately, and the prototype used more memory at idle.
-
-I rewrote the desktop app in **Rust and Tauri 2**, with a **Next.js** interface. The installed app no longer needs Python. In my comparison of two builds, installer size dropped **from about 220 MB to about 60 MB**. That is the installer size only; local model weights are downloaded separately.
-
-The key design choice was to keep everything needed to produce the transcript on-device and make reports and chat optional. If hardware acceleration fails, Svodka retries local processing on the CPU.
-
-### What’s been tested
-
-[GitHub Actions](https://github.com/Tseende/svodka/actions/runs/47702334386) ran the tests and packaged installers for **Windows x64, macOS Apple Silicon, and macOS Intel**. One test exercises file upload and real GigaAM transcription on [seven Russian speech audio and video samples](desktop/src-tauri/tests/fixtures/gigaam/README.md).
+I built the first working prototype in summer 2026 with **Python and Electron**. The installer included Chromium and the Python libraries had to be downloaded separately. Swapping the stack for **Rust, Tauri 2, and Next.js** brought the installer in my comparison **from about 220 MB to 60 MB**. That is the installer size, not the size with model weights. Users no longer need to install Python.
 
 <a name="en-source"></a>
 
 ### Run from source
 
-You’ll need Node.js 22, stable Rust, the [Tauri 2 system prerequisites](https://v2.tauri.app/start/prerequisites/) and the [FFmpeg build tools](desktop/README.md#run-from-source). Run these commands from the root of a branch containing `desktop/`. If it isn’t in `main` yet, use [`developer`](https://github.com/Tseende/svodka/tree/developer).
+You’ll need Node.js 22, stable Rust, and the [Tauri system prerequisites](https://v2.tauri.app/start/prerequisites/). Set up the [FFmpeg build tools for your platform](desktop/README.md#run-from-source). Then run from the repository root:
 
 ```sh
 npm ci --prefix desktop
@@ -121,7 +117,7 @@ npm --prefix desktop run prepare-runtime
 npm --prefix desktop run dev
 ```
 
-[Tests and packaging](desktop/README.md) · [Implementation notes](desktop/IMPLEMENTATION.md) · [Report an issue](https://github.com/Tseende/svodka/issues)
+[Tests and packaging](desktop/README.md#verify-and-package) · [Implementation notes](desktop/IMPLEMENTATION.md) · [Signing and updates](desktop/SIGNING.md)
 
 ---
 
