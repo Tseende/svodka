@@ -4,8 +4,8 @@
 Record a conversation. Find the exact words. Check what was agreed.</p>
 
 <p align="center"><strong>Установщики / Installers</strong><br>
-Windows x64 (.exe) · Mac с чипом Apple / Apple Silicon (.dmg) · Mac Intel (.dmg)<br>
-<sub>Ожидают публикации v1.0.1 · Available once v1.0.1 is published</sub><br>
+<a href="https://github.com/Tseende/svodka/releases/download/v1.0.1/svodka-1.0.1-windows-x86_64.exe">Windows x64 (.exe)</a> · <a href="https://github.com/Tseende/svodka/releases/download/v1.0.1/svodka-1.0.1-darwin-aarch64.dmg">Mac с чипом Apple / Apple Silicon (.dmg)</a> · <a href="https://github.com/Tseende/svodka/releases/download/v1.0.1/svodka-1.0.1-darwin-x86_64.dmg">Mac Intel (.dmg)</a><br>
+<sub><a href="https://github.com/Tseende/svodka/releases/tag/v1.0.1">О выпуске и предупреждениях ОС / Release and OS warnings</a></sub><br>
 <a href="https://github.com/Tseende/svodka/releases">Все релизы / All releases</a></p>
 
 <p align="center"><sub>macOS 13.4+ · MIT</sub></p>
