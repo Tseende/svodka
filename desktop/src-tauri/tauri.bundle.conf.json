@@ -1,0 +1,17 @@
+{
+  "bundle": {
+    "active": true,
+    "macOS": {
+      "minimumSystemVersion": "13.4",
+      "entitlements": "Entitlements.plist"
+    },
+    "icon": ["icons/icon.icns", "icons/icon.ico", "icons/icon.png"],
+    "resources": {
+      "runtime/bin/": "bin/",
+      "runtime/nemo-speech/": "nemo-speech/",
+      "runtime/licenses/": "licenses/ffmpeg/",
+      "licenses/onnxruntime/": "licenses/onnxruntime/",
+      "licenses/nemotron-3-diarization/": "licenses/nemotron-3-diarization/"
+    }
+  }
+}

@@ -1,0 +1,435 @@
+// ===== settings — API key, models (page «Настройки») =====
+
+const MODEL_LABELS = {
+    'deepseek/deepseek-v4.1-flash-1017': 'DeepSeek V4.1 Flash 1017',
+    'google/gemini-3.8-flash': 'Gemini 3.8 Flash',
+    'qwen/qwen3.8-flash': 'Qwen 3.8 Flash',
+    'xiaomi/mimo-v2.6-pro-ultraspeed': 'Xiaomi MiMo V2.6 Pro UltraSpeed',
+    'xiaomi/mimo-v2.6-pro': 'Xiaomi MiMo V2.6 Pro — сильная, вдвое дешевле DeepSeek Pro',
+    'deepseek/deepseek-v4.1-flash': 'DeepSeek V4.1 Flash — быстрая, свежая версия Flash',
+    'z-ai/glm-5.3-flash': 'GLM 5.3 Flash — дешёвая и быстрая, для чата',
+    'deepseek/deepseek-v4-pro': 'DeepSeek V4 Pro',
+    'deepseek/deepseek-v4-flash': 'DeepSeek V4 Flash — самая дешёвая из DeepSeek',
+    'qwen/qwen3.7-plus': 'Qwen3.7 Plus — средняя по цене',
+    'google/gemini-2.5-flash': 'Gemini 2.5 Flash — очень дешёвая, хорошая базовая',
+    'openai/gpt-4o-mini': 'GPT-4o mini — дешёвая, базовая',
+    'openai/whisper-large-v3-turbo': 'Whisper V3 Turbo — быстрая транскрибация',
+    'openai/whisper-large-v3': 'Whisper V3 — точнее, но медленнее',
+};
+
+const MODEL_BRANDS = new Map([
+    ['xiaomi', 'xiaomi'],
+    ['deepseek', 'deepseek'],
+    ['qwen', 'qwen'],
+    ['z-ai', 'zhipu'],
+    ['google', 'gemini'],
+    ['openai', 'openai'],
+    ['openrouter', 'openrouter'],
+    ['cloud', 'openai'],
+]);
+
+const REASONING_LABELS = {
+    auto: 'Авто — как решит сама модель',
+    off: 'Выкл — быстро, отчёт скупее',
+    low: 'Низкий — хороший баланс скорости и деталей',
+    high: 'Высокий — максимум внимания к деталям, дольше',
+};
+
+function shortModelName(model) {
+    return (MODEL_LABELS[model] || model || '').split(' — ')[0];
+}
+
+function modelIcon(model) {
+    const brand = MODEL_BRANDS.get(model.split('/')[0]);
+    if (brand) {
+        const icon = document.createElement('img');
+        icon.className = 'model-icon';
+        icon.classList.toggle('is-monochrome', ['openai', 'openrouter', 'qwen'].includes(brand));
+        icon.src = `/static/vendor/thesvg/${brand}.svg`;
+        icon.alt = '';
+        return icon;
+    }
+    return appIcon(model === 'local' ? 'i-microphone' : 'i-sparkles');
+}
+
+function fillModelSelect(el, models, selected) {
+    if (!el) return;
+    el.innerHTML = '';
+    for (const m of models || []) {
+        const opt = document.createElement('option');
+        opt.value = m;
+        opt.textContent = MODEL_LABELS[m] || m;
+        if (m === selected) opt.selected = true;
+        el.appendChild(opt);
+    }
+    if (selected && !(models || []).includes(selected)) {
+        const opt = document.createElement('option');
+        opt.value = selected;
+        opt.textContent = selected;
+        opt.selected = true;
+        el.appendChild(opt);
+    }
+}
+
+function fillReasoningSelect(el, levels, selected) {
+    if (!el) return;
+    el.innerHTML = '';
+    for (const level of levels || []) {
+        const opt = document.createElement('option');
+        opt.value = level;
+        opt.textContent = REASONING_LABELS[level] || level;
+        opt.selected = level === selected;
+        el.appendChild(opt);
+    }
+}
+
+const KEY_PROVIDERS = {
+    openrouter: { name: 'OpenRouter', placeholder: 'sk-or-v1-…', url: 'https://openrouter.ai/keys',
+        description: 'Ключ OpenRouter нужен для Whisper. Он также используется для отчётов и чата, если ключ DeepSeek не добавлен.' },
+    deepseek: { name: 'DeepSeek', placeholder: 'sk-…', url: 'https://platform.deepseek.com/api_keys',
+        description: 'Сохранение ключа DeepSeek переключает отчёты и чат на этого провайдера.' },
+};
+const settingsGroups = {
+    models: {
+        fields: { analysis_model: 'modelAnalysis', chat_model: 'modelChat', analysis_reasoning: 'modelReasoning' },
+        button: 'saveModelsBtn',
+        hint: 'modelsHint',
+        section: 'providerModels',
+    },
+    whisper: {
+        fields: { transcription_model: 'modelTranscription' },
+        button: 'saveWhisperBtn',
+        hint: 'whisperHint',
+        section: 'providerWhisper',
+    },
+    cleanup: {
+        fields: { cleanup_transcript: 'callTranscriptCleanup' },
+        button: 'saveCleanupBtn',
+        hint: 'cleanupSettingsHint',
+        section: 'providerCleanup',
+    },
+    transcription: {
+        fields: { transcription_mode: 'transcriptionMode' },
+        button: 'saveTranscriptionBtn',
+        hint: 'transcriptionSettingsHint',
+        section: 'settings-transcription',
+    },
+};
+const savedValues = new Map();
+const keyDrafts = new Map();
+let selectedKeyProvider = '';
+let connectionSettings = null;
+let savingSettings = false;
+let settingsDirtyReported = false;
+
+function setSettingsDirty(section, dirty) {
+    const marker = document.querySelector(`[data-settings-panel="settings-${section}"] .settings-dirty`);
+    marker.hidden = !dirty;
+    const anyDirty = Boolean(document.querySelector('.settings-dirty:not([hidden])'));
+    if (anyDirty === settingsDirtyReported) return;
+    settingsDirtyReported = anyDirty;
+    window.__openSpeekInvoke?.('set_settings_dirty', { dirty: anyDirty })
+        ?.catch(error => console.warn('Could not update the settings exit guard:', error));
+}
+
+function setSettingsFeedback(id, message, error = false) {
+    const element = document.getElementById(id);
+    element.textContent = message;
+    element.classList.toggle('is-error', error);
+}
+
+function settingChanges(group) {
+    const entries = Object.entries(settingsGroups[group].fields);
+    return Object.fromEntries(entries.flatMap(([key, id]) => {
+        const field = document.getElementById(id);
+        const value = field.type === 'checkbox' ? field.checked : field.value;
+        return savedValues.has(id) && savedValues.get(id) !== value ? [[key, value]] : [];
+    }));
+}
+
+function syncSettingsActions() {
+    const key = document.getElementById('providerKeyInput').value.trim();
+    document.getElementById('saveKeyBtn').disabled = savingSettings || !key;
+    document.getElementById('disconnectProviderBtn').disabled = savingSettings;
+    let connectionDirty = keyDrafts.size > 0;
+    for (const [group, { button, section }] of Object.entries(settingsGroups)) {
+        const changes = settingChanges(group);
+        const dirty = Object.keys(changes).length > 0;
+        document.getElementById(button).disabled = savingSettings || !(dirty && (connectionSettings || changes.transcription_mode))
+            || document.getElementById(section).hidden;
+        if (group === 'transcription') setSettingsDirty(group, dirty);
+        else connectionDirty ||= dirty;
+    }
+    setSettingsDirty('connection', connectionDirty);
+}
+
+// Report and chat requests prefer a configured DeepSeek key. Whisper always uses OpenRouter.
+function activeTextProvider(settings) {
+    if (settings?.deepseek_configured) return 'deepseek';
+    if (settings?.openrouter_configured) return 'openrouter';
+    return '';
+}
+
+function providerStatus(provider) {
+    if (!connectionSettings) return '';
+    return connectionSettings[provider + '_configured'] ? 'Ключ подключён' : 'Ключ не добавлен';
+}
+
+function renderConnectionRouting() {
+    const routing = document.getElementById('connectionRouting');
+    routing.hidden = !connectionSettings;
+    if (!connectionSettings) return;
+
+    const provider = activeTextProvider(connectionSettings);
+    document.getElementById('textProviderRoute').textContent = provider
+        ? KEY_PROVIDERS[provider].name
+        : 'Нужен API-ключ OpenRouter или DeepSeek';
+
+    let transcriptionRoute = 'Локально · GigaAM';
+    if (savedValues.get('transcriptionMode') === CLOUD_TRANSCRIPTION_MODE) {
+        transcriptionRoute = connectionSettings.openrouter_configured
+            ? 'OpenRouter · Whisper'
+            : 'Облако · нужен API-ключ OpenRouter для Whisper';
+    }
+    document.getElementById('transcriptionProviderRoute').textContent = transcriptionRoute;
+}
+
+function renderProviderStatus() {
+    if (!selectedKeyProvider) return;
+    const saved = connectionSettings?.[selectedKeyProvider + '_configured'];
+    const status = document.getElementById('settingsStatus');
+    const masked = saved && connectionSettings[selectedKeyProvider + '_key_masked'];
+    const description = providerStatus(selectedKeyProvider);
+    status.textContent = masked ? `${description} · ${masked}` : description || 'Загружаем настройки ключей…';
+    status.classList.toggle('is-ok', Boolean(saved));
+    for (const id of ['providerDescription', 'providerKeyHelp', 'saveKeyBtn', 'showKeyToggle', 'keyStorageHelp']) {
+        document.getElementById(id).hidden = Boolean(saved);
+    }
+    document.getElementById('providerKeyInput').closest('label').hidden = Boolean(saved);
+    const disconnect = document.getElementById('disconnectProviderBtn');
+    disconnect.hidden = !saved;
+    disconnect.textContent = 'Отключить ' + KEY_PROVIDERS[selectedKeyProvider].name;
+    document.getElementById('providerModels').hidden = selectedKeyProvider !== activeTextProvider(connectionSettings);
+    document.getElementById('providerWhisper').hidden = !(selectedKeyProvider === 'openrouter' && saved);
+
+    document.getElementById('providerDescription').textContent = KEY_PROVIDERS[selectedKeyProvider].description;
+}
+
+function selectKeyProvider(provider) {
+    const config = KEY_PROVIDERS[provider];
+    if (!config) return;
+    selectedKeyProvider = provider;
+    const picker = document.getElementById('keyProvider');
+    picker.value = provider;
+    syncCustomSelect(picker);
+    document.getElementById('providerKeySettings').hidden = false;
+    const input = document.getElementById('providerKeyInput');
+    input.type = 'password';
+    input.value = keyDrafts.get(provider) || '';
+    input.placeholder = config.placeholder;
+    document.getElementById('providerKeyLabel').textContent = 'API-ключ ' + config.name;
+    document.getElementById('providerAccountBtn').textContent = 'Получить ключ ' + config.name;
+    document.getElementById('showKeyToggle').textContent = 'Показать';
+    setSettingsFeedback('settingsHint', '');
+    renderProviderStatus();
+    syncSettingsActions();
+}
+
+async function updateRecordingFolder(command = 'recording_folder') {
+    const status = document.getElementById('recordingFolder');
+    const choose = document.getElementById('chooseRecordingFolder');
+    const clear = document.getElementById('clearRecordingFolder');
+    choose.disabled = clear.disabled = true;
+    try {
+        const folder = await window.__openSpeekInvoke(command);
+        status.textContent = folder || 'Автосохранение выключено';
+        choose.textContent = folder ? 'Изменить папку' : 'Выбрать папку';
+        clear.hidden = !folder;
+        status.classList.remove('is-error');
+    } catch (error) {
+        status.textContent = 'Не удалось получить или изменить папку. ' + (error.message || error);
+        status.classList.add('is-error');
+    } finally {
+        choose.disabled = clear.disabled = false;
+    }
+}
+
+function renderSettings(s, applied = {}) {
+    connectionSettings = s;
+    cleanup.disabled = !activeTextProvider(s);
+    document.getElementById('providerCleanup').hidden = cleanup.disabled;
+    if (cleanup.disabled) localStorage.removeItem(CALL_CLEANUP_STORAGE_KEY);
+    if (cleanup.disabled || !savedValues.has(cleanup.id)) {
+        const enabled = !cleanup.disabled && localStorage.getItem(CALL_CLEANUP_STORAGE_KEY) === 'true';
+        setCleanupChecked(enabled, false);
+        savedValues.set(cleanup.id, enabled);
+    }
+    const cloud = transcriptionModeSelect.querySelector('option[value="cloud"]');
+    cloud.disabled = cloud.hidden = !s.openrouter_configured;
+    if (cloud.disabled) {
+        transcriptionModeSelect.value = LOCAL_TRANSCRIPTION_MODE;
+        if (localStorage.getItem(TRANSCRIPTION_MODE_STORAGE_KEY) === CLOUD_TRANSCRIPTION_MODE) {
+            localStorage.setItem(TRANSCRIPTION_MODE_STORAGE_KEY, LOCAL_TRANSCRIPTION_MODE);
+        }
+        savedValues.set('transcriptionMode', LOCAL_TRANSCRIPTION_MODE);
+    }
+    syncTranscriptionPreference();
+    renderCustomSelectOptions(transcriptionModeSelect);
+    renderConnectionRouting();
+    renderProviderStatus();
+    document.getElementById('settingsFilePath').textContent = s.settings_file || '';
+
+    const fields = [
+        ['analysis_model', 'modelAnalysis', el => fillModelSelect(el, s.analysis_models, s.analysis_model)],
+        ['chat_model', 'modelChat', el => fillModelSelect(el, s.analysis_models, s.chat_model)],
+        ['analysis_reasoning', 'modelReasoning', el => fillReasoningSelect(el, s.reasoning_levels, s.analysis_reasoning)],
+        ['transcription_model', 'modelTranscription', el => fillModelSelect(el, s.transcription_models, s.transcription_model)],
+    ];
+    for (const [key, id, fill] of fields) {
+        const select = document.getElementById(id);
+        const draft = select.value;
+        const changed = savedValues.has(id) && draft !== savedValues.get(id) && draft !== applied[key];
+        fill(select);
+        savedValues.set(id, select.value);
+        if (changed) {
+            if (Array.from(select.options).some(option => option.value === draft)) {
+                select.value = draft;
+            } else {
+                const group = Object.values(settingsGroups).find(({ fields }) => fields[key]);
+                setSettingsFeedback(group.hint, 'После смены провайдера выбранный вариант недоступен. Выберите другой.', true);
+            }
+        }
+        renderCustomSelectOptions(select);
+    }
+    syncSettingsActions();
+}
+
+async function requestSettings(body) {
+    const init = body ? {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+    } : { cache: 'no-store' };
+    const response = await fetch(`${API_BASE_URL}/api/settings`, init);
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.settings) throw new Error(data.detail || `HTTP ${response.status}`);
+    return data.settings;
+}
+
+async function loadSettings() {
+    const retry = document.getElementById('retrySettings');
+    const loadError = document.getElementById('connectionLoadError');
+    retry.hidden = loadError.hidden = true;
+    const previousSettings = connectionSettings;
+    try {
+        const settings = await requestSettings();
+        if (connectionSettings !== previousSettings) return;
+        renderSettings(settings);
+        if (!selectedKeyProvider) selectKeyProvider(activeTextProvider(settings));
+        for (const { hint } of Object.values(settingsGroups)) setSettingsFeedback(hint, '');
+    } catch (_) {
+        if (connectionSettings !== previousSettings) return;
+        retry.hidden = loadError.hidden = false;
+        setSettingsFeedback('connectionLoadError', 'Нет связи с локальным сервисом.', true);
+        for (const { hint } of Object.values(settingsGroups)) {
+            setSettingsFeedback(hint, 'Не удалось загрузить настройки. Повторите загрузку в разделе «Облачные модели».', true);
+        }
+    }
+}
+
+function toggleKeyVisibility() {
+    const input = document.getElementById('providerKeyInput');
+    const btn = document.getElementById('showKeyToggle');
+    if (!input || !btn) return;
+    const shown = input.type === 'text';
+    input.type = shown ? 'password' : 'text';
+    btn.textContent = shown ? 'Показать' : 'Скрыть';
+}
+
+async function saveApiKey(remove = false) {
+    const provider = selectedKeyProvider;
+    if (!provider || savingSettings) return;
+    const input = document.getElementById('providerKeyInput');
+    const key = remove ? '' : input.value.trim();
+    if (!key && !remove) return;
+
+    const picker = document.getElementById('keyProvider');
+    savingSettings = picker.disabled = input.disabled = true;
+    syncCustomSelect(picker);
+    syncSettingsActions();
+    setSettingsFeedback('settingsHint', remove ? `Отключаем ${KEY_PROVIDERS[provider].name}…` : 'Сохраняем ключ…');
+    try {
+        const change = remove && provider === 'openrouter' ? { disconnect_openrouter: true } : { [provider + '_api_key']: key };
+        const settings = await requestSettings(change);
+        keyDrafts.delete(provider);
+        input.value = '';
+        renderSettings(settings);
+        document.getElementById('connectionLoadError').hidden = true;
+        document.getElementById('retrySettings').hidden = true;
+        for (const { hint } of Object.values(settingsGroups)) {
+            const status = document.getElementById(hint);
+            if (status.textContent.startsWith('Не удалось загрузить настройки')) setSettingsFeedback(hint, '');
+        }
+        setSettingsFeedback('settingsHint', remove ? `${KEY_PROVIDERS[provider].name} отключён.` : `${KEY_PROVIDERS[provider].name} подключён.`);
+    } catch (error) {
+        setSettingsFeedback('settingsHint', 'Не удалось сохранить ключ. ' + error.message, true);
+    } finally {
+        savingSettings = picker.disabled = input.disabled = false;
+        syncCustomSelect(picker);
+        syncSettingsActions();
+    }
+}
+
+async function saveSettingGroup(group) {
+    const changes = settingChanges(group);
+    if (savingSettings || !Object.keys(changes).length || (!connectionSettings && !changes.transcription_mode)) return;
+    const { hint } = settingsGroups[group];
+    const { transcription_mode: mode, cleanup_transcript: correct, ...settings } = changes;
+    savingSettings = true;
+    syncSettingsActions();
+    setSettingsFeedback(hint, 'Применяем настройки…');
+    try {
+        if (correct !== undefined) {
+            localStorage.setItem(CALL_CLEANUP_STORAGE_KEY, String(correct));
+            savedValues.set(cleanup.id, correct);
+        }
+        if (mode) {
+            localStorage.setItem(TRANSCRIPTION_MODE_STORAGE_KEY, mode);
+            savedValues.set('transcriptionMode', mode);
+            renderConnectionRouting();
+        }
+        if (Object.keys(settings).length) renderSettings(await requestSettings(settings), settings);
+        setSettingsFeedback(hint, 'Сохранено.');
+    } catch (error) {
+        setSettingsFeedback(hint, 'Не удалось применить настройки. ' + error.message, true);
+    } finally {
+        savingSettings = false;
+        syncSettingsActions();
+    }
+}
+
+async function openProviderPage(url) {
+    if (!url) return;
+    await window.__openSpeekInvoke('open_external', { url });
+}
+
+function initSettingsWorkspace() {
+    const view = document.querySelector('.settings-view');
+    const categories = [...view.querySelectorAll('[data-settings-panel]')];
+    const panels = [...view.querySelectorAll('.settings-panel')];
+
+    for (const category of categories) {
+        category.addEventListener('click', () => {
+            const id = category.dataset.settingsPanel;
+            for (const panel of panels) panel.hidden = panel.id !== id;
+            for (const item of categories) {
+                if (item === category) item.setAttribute('aria-current', 'true');
+                else item.removeAttribute('aria-current');
+            }
+            const heading = document.getElementById(id).querySelector('h2');
+            view.querySelector('.settings-content').scrollTop = 0;
+            view.scrollTop = 0;
+            heading.focus({ preventScroll: true });
+        });
+    }
+}

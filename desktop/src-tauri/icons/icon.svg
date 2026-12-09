@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 128 128" role="img" aria-labelledby="name">
+  <title id="name">Svodka</title>
+  <rect x="3" y="3" width="122" height="122" rx="28" fill="#222039"/>
+  <g fill="none" stroke-width="14" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M92 36H50a14 14 0 0 0 0 28h28a14 14 0 0 1 0 28H57" stroke="#F7F1FF"/>
+    <path d="M78 92H57" stroke="#D8F875"/>
+  </g>
+  <circle cx="36" cy="92" r="7" fill="#D8F875"/>
+</svg>

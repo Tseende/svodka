@@ -1,0 +1,163 @@
+.dialog {
+  width: min(568px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  box-sizing: border-box;
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  padding: clamp(20px, 5vw, 38px) clamp(18px, 6vw, 48px) 18px;
+  border: 1px solid var(--line);
+  border-radius: 26px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 24px 80px rgb(10 17 36 / 28%);
+  overflow: auto;
+  text-align: center;
+}
+
+.dialog::backdrop {
+  background: rgb(16 21 35 / 42%);
+  backdrop-filter: blur(7px);
+}
+
+.viewport {
+  overflow: clip;
+}
+
+.strip {
+  display: flex;
+}
+
+.content {
+  flex: 0 0 100%;
+  min-width: 0;
+  padding: 3px 0;
+}
+
+.hero {
+  display: block;
+  width: clamp(110px, 28vw, 174px);
+  height: auto;
+  margin: 0 auto 12px;
+}
+
+.content h2 {
+  margin: 0 0 10px;
+  font-size: clamp(1.55rem, 5vw, 2.15rem);
+  line-height: 1.1;
+  letter-spacing: -.035em;
+  text-wrap: balance;
+}
+
+.content h2:focus {
+  outline: none;
+}
+
+.description {
+  max-width: 39ch;
+  margin: 0 auto;
+  color: var(--muted);
+  font-size: .99rem;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+
+.items {
+  max-width: 410px;
+  margin: 20px auto 0;
+  padding: 0;
+  list-style: none;
+  text-align: start;
+}
+
+.items li {
+  border-top: 1px solid var(--line);
+  padding: 9px 0;
+}
+
+.itemTitle {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0 10px;
+  font-size: .88rem;
+}
+
+.itemTitle span,
+.items p {
+  color: var(--muted);
+  font-size: .81rem;
+  line-height: 1.45;
+}
+
+.items p {
+  margin: 3px 0 0;
+}
+
+.actions {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  margin-top: 15px;
+}
+
+.steps {
+  position: relative;
+  display: flex;
+}
+
+.steps button {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  cursor: pointer;
+}
+
+.steps button::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: inherit;
+  background: var(--line-strong);
+}
+
+.indicator {
+  position: absolute;
+  z-index: 1;
+  top: 10px;
+  left: 0;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.actions button.primary {
+  min-width: min(220px, 100%);
+}
+
+.secondary {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.secondary button {
+  color: var(--muted);
+}
+
+.actions button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+@media (max-height: 560px), (max-width: 440px) {
+  .hero { width: 110px; }
+}

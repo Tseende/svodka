@@ -20,10 +20,9 @@ Record a conversation. Find the exact words. Check what was agreed.</p>
   <a href="https://github.com/Tseende/svodka/issues">Issues</a>
 </p>
 
-<p align="center"><img src="docs/media/svodka-demo.gif" alt="Перетащите запись встречи в Svodka и получите расшифровку с таймкодами / Drop a meeting recording into Svodka and get a timestamped transcript"></p>
+<p align="center"><img src="docs/media/svodka-demo-annotated.gif" alt="Демо: импорт, локальная расшифровка и экспорт / Demo: import, on-device transcription and export"></p>
 
-<p align="center"><a href="docs/media/svodka-demo.mp4?raw=true">Видео на 20 секунд / 20-second video (MP4)</a><br>
-<sub>Локальная расшифровка вымышленной встречи · On-device transcription of a fictional meeting</sub></p>
+<p align="center"><sub>Демо интерфейса в браузере на синтетической записи · Browser demo with synthetic audio</sub><br><a href="docs/media/svodka-demo.mp4?raw=true">Скачать демо / Download demo (MP4)</a></p>
 
 <a name="ru"></a>
 
@@ -65,7 +64,7 @@ Record a conversation. Find the exact words. Check what was agreed.</p>
 
 ### Из исходников
 
-Понадобятся Node.js 22, Rust stable и [системные зависимости Tauri](https://v2.tauri.app/start/prerequisites/). Перед запуском настройте [инструменты сборки FFmpeg для вашей ОС](https://github.com/Tseende/svodka/blob/release/svodka-public-v1/desktop/README.md#run-from-source). Откройте ветку [`release/svodka-public-v1`](https://github.com/Tseende/svodka/tree/release/svodka-public-v1) и выполните команды из корня репозитория:
+Понадобятся Node.js 22, Rust stable и [системные зависимости Tauri](https://v2.tauri.app/start/prerequisites/). Перед запуском настройте [инструменты сборки FFmpeg для вашей ОС](desktop/README.md#run-from-source). Из корня репозитория:
 
 ```sh
 npm ci --prefix desktop
@@ -74,7 +73,7 @@ npm --prefix desktop run prepare-runtime
 npm --prefix desktop run dev
 ```
 
-[Тесты и упаковка](https://github.com/Tseende/svodka/blob/release/svodka-public-v1/desktop/README.md#verify-and-package) · [Устройство приложения](https://github.com/Tseende/svodka/blob/release/svodka-public-v1/desktop/IMPLEMENTATION.md) · [Подписание и обновления](https://github.com/Tseende/svodka/blob/release/svodka-public-v1/desktop/SIGNING.md)
+[Тесты и упаковка](desktop/README.md#verify-and-package) · [Устройство приложения](desktop/IMPLEMENTATION.md) · [Подписание и обновления](desktop/SIGNING.md)
 
 ---
 
@@ -118,7 +117,7 @@ I built the first working prototype in summer 2026 with **Python and Electron**.
 
 ### Run from source
 
-You’ll need Node.js 22, stable Rust, and the [Tauri system prerequisites](https://v2.tauri.app/start/prerequisites/). Set up the [FFmpeg build tools for your platform](https://github.com/Tseende/svodka/blob/release/svodka-public-v1/desktop/README.md#run-from-source). Check out [`release/svodka-public-v1`](https://github.com/Tseende/svodka/tree/release/svodka-public-v1) and run these commands from the repository root:
+You’ll need Node.js 22, stable Rust, and the [Tauri system prerequisites](https://v2.tauri.app/start/prerequisites/). Set up the [FFmpeg build tools for your platform](desktop/README.md#run-from-source). Then run from the repository root:
 
 ```sh
 npm ci --prefix desktop
@@ -127,7 +126,7 @@ npm --prefix desktop run prepare-runtime
 npm --prefix desktop run dev
 ```
 
-[Tests and packaging](https://github.com/Tseende/svodka/blob/release/svodka-public-v1/desktop/README.md#verify-and-package) · [Implementation notes](https://github.com/Tseende/svodka/blob/release/svodka-public-v1/desktop/IMPLEMENTATION.md) · [Signing and updates](https://github.com/Tseende/svodka/blob/release/svodka-public-v1/desktop/SIGNING.md)
+[Tests and packaging](desktop/README.md#verify-and-package) · [Implementation notes](desktop/IMPLEMENTATION.md) · [Signing and updates](desktop/SIGNING.md)
 
 ---
 
