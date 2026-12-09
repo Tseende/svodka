@@ -20,9 +20,9 @@ Record a conversation. Find the exact words. Check what was agreed.</p>
   <a href="https://github.com/Tseende/svodka/issues">Issues</a>
 </p>
 
-<p align="center"><img src="docs/media/svodka-demo-annotated.gif" alt="Демо: импорт, локальная расшифровка и экспорт / Demo: import, on-device transcription and export"></p>
+<p align="center"><img src="docs/media/svodka-demo.gif" alt="Демо: импорт, локальная расшифровка и экспорт / Demo: import, on-device transcription and export"></p>
 
-<p align="center"><sub>Демо интерфейса в браузере на синтетической записи · Browser demo with synthetic audio</sub><br><a href="docs/media/svodka-demo.mp4?raw=true">Скачать демо / Download demo (MP4)</a></p>
+<p align="center"><sub>Демо интерфейса Svodka · Svodka interface demo</sub><br><a href="docs/media/svodka-demo.mp4?raw=true">Скачать демо / Download demo (MP4)</a></p>
 
 <a name="ru"></a>
 
