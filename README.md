@@ -6,14 +6,23 @@ Record a conversation. Find the exact words. Check what was agreed.</p>
 <p align="center">Windows x64 · macOS 13.4+ (Apple Silicon / Intel) · MIT</p>
 
 <p align="center">
+  <img src="https://img.shields.io/badge/Rust-stable-A44D28?style=flat&amp;logo=rust&amp;logoColor=white" alt="Rust stable">
+  <img src="https://img.shields.io/badge/Tauri-2-1C6880?style=flat&amp;logo=tauri&amp;logoColor=white" alt="Tauri 2">
+  <img src="https://img.shields.io/badge/Next.js-15-282C3B?style=flat&amp;logo=nextdotjs&amp;logoColor=white" alt="Next.js 15">
+  <img src="https://img.shields.io/badge/SQLite-local-285E81?style=flat&amp;logo=sqlite&amp;logoColor=white" alt="SQLite local storage">
+  <img src="https://img.shields.io/badge/FFmpeg-audio-2F6E52?style=flat&amp;logo=ffmpeg&amp;logoColor=white" alt="FFmpeg audio processing">
+  <img src="https://img.shields.io/badge/GigaAM-v4-654FA1?style=flat" alt="GigaAM v4 speech recognition">
+</p>
+
+<p align="center">
   <a href="https://github.com/Tseende/svodka/releases"><strong>Скачать / Releases</strong></a> ·
   <a href="#ru">Русский</a> · <a href="#en">English</a> ·
   <a href="https://github.com/Tseende/svodka/issues">Issues</a>
 </p>
 
-<p align="center"><img src="docs/media/svodka-demo.gif" alt="Демо: импорт, локальная расшифровка и экспорт / Demo: import, on-device transcription and export"></p>
+<p align="center"><img src="docs/media/svodka-demo-annotated.gif" alt="Демо: импорт, локальная расшифровка и экспорт / Demo: import, on-device transcription and export"></p>
 
-<p align="center"><sub>Демо интерфейса в браузере на синтетической записи · Browser demo with synthetic audio</sub></p>
+<p align="center"><sub>Демо интерфейса в браузере на синтетической записи · Browser demo with synthetic audio</sub><br><a href="docs/media/svodka-demo.mp4?raw=true">Скачать демо / Download demo (MP4)</a></p>
 
 <a name="ru"></a>
 
