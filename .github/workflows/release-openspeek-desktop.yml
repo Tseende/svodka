@@ -4,11 +4,6 @@ on:
   push:
     tags: ['v*.*.*']
   workflow_dispatch:
-    inputs:
-      allow_installer_only:
-        description: Allow a draft without updater keys
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -18,42 +13,36 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  OPENSPEEK_RELEASE_REPO: ${{ vars.OPENSPEEK_RELEASE_REPO || github.repository }}
+  OPENSPEEK_RELEASE_REPO: ${{ github.repository }}
   OPENSPEEK_UPDATE_KEY: ${{ vars.OPENSPEEK_UPDATE_PUBLIC_KEY }}
-  OPENSPEEK_ALLOW_INSTALLER_ONLY: ${{ inputs.allow_installer_only && 'true' || vars.OPENSPEEK_ALLOW_INSTALLER_ONLY }}
   OPENSPEEK_SIGN_OS: ${{ vars.OPENSPEEK_SIGN_OS }}
 
 jobs:
   prepare:
-    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
-      - name: Verify the release tag is on main
-        run: git merge-base --is-ancestor HEAD origin/main
-      - run: node desktop/scripts/release.cjs configure
-      - name: Check release settings
-        env:
-          GH_TOKEN: ${{ secrets.OPENSPEEK_RELEASE_TOKEN || github.token }}
-          HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          persist-credentials: false
+      - name: Verify this release uses a stable tag on main
+        shell: bash
         run: |
-          if [[ -n "$OPENSPEEK_UPDATE_KEY" && "$HAS_SIGNING_KEY" != "true" ]] ||
-             [[ -z "$OPENSPEEK_UPDATE_KEY" && "$HAS_SIGNING_KEY" == "true" ]]; then
-            echo "Configure the Tauri public and private keys together."
+          if [[ "$GITHUB_REF" != refs/tags/* || ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Run the release workflow on a stable vX.Y.Z tag, not a branch."
             exit 1
           fi
-          if [[ -z "$OPENSPEEK_UPDATE_KEY" && "$OPENSPEEK_ALLOW_INSTALLER_ONLY" != "true" ]]; then
-            echo "Configure updater keys, or allow an installer-only draft in a manual run or with OPENSPEEK_ALLOW_INSTALLER_ONLY=true."
+          git merge-base --is-ancestor HEAD origin/main
+      - run: node --test desktop/scripts/release.test.cjs
+      - run: node desktop/scripts/release.cjs configure
+      - name: Require a public update feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          visibility="$(gh repo view "$OPENSPEEK_RELEASE_REPO" --json visibility --jq .visibility)"
+          if [[ "$visibility" != "PUBLIC" ]]; then
+            echo "The update repository must be public so installed apps can download releases."
             exit 1
-          fi
-          if [[ -n "$OPENSPEEK_UPDATE_KEY" ]]; then
-            visibility="$(gh repo view "$OPENSPEEK_RELEASE_REPO" --json visibility --jq .visibility)"
-            if [[ "$visibility" != "PUBLIC" ]]; then
-              echo "The update repository must be public so installed apps can download releases."
-              exit 1
-            fi
           fi
 
   build:
@@ -64,27 +53,32 @@ jobs:
         include:
           - os: macos-15
             platform: darwin-aarch64
-            bundle: dmg
             update_bundle: 'app,dmg'
           - os: macos-15-intel
             platform: darwin-x86_64
-            bundle: dmg
             update_bundle: 'app,dmg'
           - os: windows-latest
             platform: windows-x86_64
-            bundle: nsis
             update_bundle: nsis
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    environment: release
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Require the protected updater signing key
+        shell: bash
+        env:
+          HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          if [[ "$HAS_SIGNING_KEY" != "true" ]]; then
+            echo "Configure TAURI_SIGNING_PRIVATE_KEY in the release environment."
+            exit 1
+          fi
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
-          cache: npm
-          cache-dependency-path: |
-            desktop/package-lock.json
-            desktop/ui/package-lock.json
       - run: rustup toolchain install stable --profile minimal
       - name: Install pkgconf on macOS
         if: runner.os == 'macOS'
@@ -97,6 +91,28 @@ jobs:
           msystem: UCRT64
           install: diffutils make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf
       - run: npm ci --prefix desktop
+      - name: Verify that the signing secret matches the advertised public key
+        working-directory: desktop
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          probe="$(mktemp -d)"
+          trap 'rm -rf -- "$probe"' EXIT
+          printf 'Svodka updater key verification\n' > "$probe/payload"
+          version="${GITHUB_REF_NAME#v}"
+          # Sign only this harmless file; hide signer output and verify before the build.
+          npx --no-install tauri signer sign --app-version "$version" "$probe/payload" > /dev/null
+          node -e '
+            const fs = require("node:fs");
+            const { verifyUpdaterAsset } = require("./scripts/verify-update-signature.cjs");
+            const [file, version] = process.argv.slice(1);
+            const signature = fs.readFileSync(file + ".sig", "utf8").trim();
+            verifyUpdaterAsset(file, signature, process.env.OPENSPEEK_UPDATE_KEY.trim(), version)
+              .catch(error => { console.error(error.message); process.exitCode = 1; });
+          ' "$probe/payload" "$version"
       - run: npm ci --prefix desktop/ui
       - run: npm --prefix desktop/ui test
       - run: npm --prefix desktop run prepare-runtime
@@ -139,8 +155,12 @@ jobs:
           APPLE_TEAM_ID: ${{ runner.os == 'macOS' && env.OPENSPEEK_SIGN_OS == 'true' && secrets.APPLE_TEAM_ID || '' }}
           WINDOWS_TIMESTAMP_URL: ${{ vars.WINDOWS_TIMESTAMP_URL }}
           RUSTUP_TOOLCHAIN: stable
-          RELEASE_BUNDLES: ${{ env.OPENSPEEK_UPDATE_KEY != '' && matrix.update_bundle || matrix.bundle }}
+          RELEASE_BUNDLES: ${{ matrix.update_bundle }}
         run: |
+          if [[ -z "${TAURI_SIGNING_PRIVATE_KEY//[[:space:]]/}" ]]; then
+            echo "The updater signing key is missing."
+            exit 1
+          fi
           if [[ "$OPENSPEEK_SIGN_OS" == 'true' ]]; then
             if [[ "$RUNNER_OS" == 'macOS' && ( -z "$APPLE_CERTIFICATE" || -z "$APPLE_CERTIFICATE_PASSWORD" ) ]]; then
               echo "Configure the Apple signing certificate and its password."
@@ -152,7 +172,7 @@ jobs:
             npx --no-install tauri build --config src-tauri/tauri.release.generated.json --bundles "$RELEASE_BUNDLES"
           fi
       - run: node desktop/scripts/release.cjs collect ${{ matrix.platform }} release-assets
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-${{ matrix.platform }}
           path: release-assets
@@ -165,8 +185,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: release-*
           path: release-assets
@@ -174,23 +196,16 @@ jobs:
       - run: node desktop/scripts/release.cjs finalize release-assets
       - name: Upload complete draft to GitHub Releases
         env:
-          GH_TOKEN: ${{ secrets.OPENSPEEK_RELEASE_TOKEN || github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view "$GITHUB_REF_NAME" --repo "$OPENSPEEK_RELEASE_REPO" >/dev/null 2>&1; then
             if [[ "$(gh release view "$GITHUB_REF_NAME" --repo "$OPENSPEEK_RELEASE_REPO" --json isDraft --jq .isDraft)" != "true" ]]; then
               echo "This version has already been published."
               exit 1
             fi
-            if [[ -z "$OPENSPEEK_UPDATE_KEY" && "$(gh release view "$GITHUB_REF_NAME" --repo "$OPENSPEEK_RELEASE_REPO" --json assets --jq '[.assets[].name | select(. == "latest.json")] | length')" != 0 ]]; then
-              echo "The existing draft contains an updater manifest. Rebuild with the corresponding updater keys."
-              exit 1
-            fi
             gh release upload "$GITHUB_REF_NAME" release-assets/* --clobber --repo "$OPENSPEEK_RELEASE_REPO"
           else
             notes="Установщики svodka для macOS и Windows."
-            if [[ -z "$OPENSPEEK_UPDATE_KEY" ]]; then
-              notes="$notes В этой сборке автообновление отключено."
-            fi
             if [[ "$OPENSPEEK_SIGN_OS" != 'true' ]]; then
               notes="$notes Подпись ОС для этой сборки не настроена."
             fi
