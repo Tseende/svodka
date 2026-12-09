@@ -3,7 +3,12 @@
 <p align="center"><strong>Запишите разговор. Найдите нужную реплику. Проверьте договорённость.</strong><br>
 Record a conversation. Find the exact words. Check what was agreed.</p>
 
-<p align="center">Windows x64 · macOS 13.4+ (Apple Silicon / Intel) · MIT</p>
+<p align="center"><strong>Установщики / Installers</strong><br>
+Windows x64 (.exe) · Mac с чипом Apple / Apple Silicon (.dmg) · Mac Intel (.dmg)<br>
+<sub>Ожидают публикации v1.0.0 · Available once v1.0.0 is published</sub><br>
+<a href="https://github.com/Tseende/svodka/releases">Все релизы / All releases</a></p>
+
+<p align="center"><sub>macOS 13.4+ · MIT</sub></p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Rust-stable-A44D28?style=flat&amp;logo=rust&amp;logoColor=white" alt="Rust stable">
@@ -15,7 +20,6 @@ Record a conversation. Find the exact words. Check what was agreed.</p>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Tseende/svodka/releases"><strong>Скачать / Releases</strong></a> ·
   <a href="#ru">Русский</a> · <a href="#en">English</a> ·
   <a href="https://github.com/Tseende/svodka/issues">Issues</a>
 </p>
