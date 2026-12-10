@@ -201,7 +201,7 @@ fn desktop_http_contract_and_persisted_history() {
                     .text("length_mode", "Medium")
                     .text("analysis_result", "Обсудили итоги встречи")
                     .text("transcription", "Русский текст")
-                    .text("segments", r#"[{"start_ms":1234,"end_ms":2567,"channel":0,"text":"Русский текст"},{"start_ms":1567,"end_ms":3600,"channel":0,"text":"Альфа-Банк"}]"#),
+                    .text("segments", r#"[{"start_ms":1234,"end_ms":2567,"channel":0,"text":"Русский текст"},{"start_ms":1567,"end_ms":3600,"channel":0,"text":"Тестоград-Банк"}]"#),
             )
             .send()
             .await
@@ -218,27 +218,27 @@ fn desktop_http_contract_and_persisted_history() {
         assert!(db.save_chat_exchange(id, "Что решили?", "Согласовали план", "deepseek-chat").unwrap());
         let path = format!("history/{id}");
         let search: Value = route(Method::GET, "history/search")
-            .query(&[("q", "альфа-бан")])
+            .query(&[("q", "тестоград-бан")])
             .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
         assert_eq!(search["results"][0]["segment_idx"], 1);
         assert_eq!(search["results"][0]["start_ms"], 1567);
         let segments: Value = route(Method::GET, &format!("{path}/segments"))
             .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
         assert_eq!(segments["segments"][1][0], search["results"][0]["segment_idx"]);
-        assert_eq!(segments["segments"][1][1]["text"], "Альфа-Банк");
+        assert_eq!(segments["segments"][1][1]["text"], "Тестоград-Банк");
         let stats: Value = route(Method::GET, &format!("{path}/stats"))
             .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
         assert_eq!(stats["stats"]["participants"][0]["speaker"], "Микрофон");
         assert_eq!(stats["stats"]["labelled_speech_ms"], 2366);
-        let glossary = json!({"entries":[{"correct":"Альфа-Банк","wrong":["Альфа банк"]}]});
+        let glossary = json!({"entries":[{"correct":"Тестоград-Банк","wrong":["Тестоград банк"]}]});
         let saved_glossary: Value = route(Method::PUT, "glossary")
             .json(&glossary)
             .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
         assert_eq!(saved_glossary["entries"], glossary["entries"]);
         let conflicting = route(Method::PUT, "glossary")
             .json(&json!({"entries":[
-                {"correct":"Альфа-Банк","wrong":["Альфа банк"]},
-                {"correct":"Альфа","wrong":["альфа   банк"]}
+                {"correct":"Тестоград-Банк","wrong":["Тестоград банк"]},
+                {"correct":"Тестоград","wrong":["тестоград   банк"]}
             ]}))
             .send().await.unwrap();
         assert!(conflicting.status().is_client_error());

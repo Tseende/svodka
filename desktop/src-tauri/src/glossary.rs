@@ -356,13 +356,13 @@ mod tests {
     #[test]
     fn apply_prefers_the_longer_wrong_form() {
         let entries = [
-            entry("Астон", &["астан"]),
-            entry("Астон Групп", &["астан груп"]),
-            entry("Результат", &["Астон Групп"]),
+            entry("Фонтар", &["фантар"]),
+            entry("Фонтар Групп", &["фантар груп"]),
+            entry("Результат", &["Фонтар Групп"]),
         ];
         assert_eq!(
-            Replacements::new(&entries).apply("Астан  груп, астан"),
-            "Астон Групп, Астон"
+            Replacements::new(&entries).apply("Фантар  груп, фантар"),
+            "Фонтар Групп, Фонтар"
         );
     }
 
@@ -378,23 +378,23 @@ mod tests {
     #[test]
     fn normalize_drops_empty_duplicate_and_self_rewriting_entries() {
         let (cleaned, dropped) = normalize(&[
-            entry("Астон", &["Астон", "  "]),
+            entry("Фонтар", &["Фонтар", "  "]),
             entry("  ", &["x"]),
-            entry("астон", &[]),
+            entry("фонтар", &[]),
             entry("  Open  Speek ", &["OpenSpeek"]),
         ]);
         assert_eq!(dropped, 2);
         assert_eq!(
             cleaned,
-            vec![entry("Астон", &[]), entry("Open Speek", &["OpenSpeek"])]
+            vec![entry("Фонтар", &[]), entry("Open Speek", &["OpenSpeek"])]
         );
     }
 
     #[test]
     fn suggest_proposes_near_misses_but_not_short_or_known_words() {
-        let entries = [entry("Астон", &["Астон"]), entry("Кравцов", &[])];
-        let found = suggest(["Обсудили Астон и Кравцова, а также SQL"], &entries);
-        assert_eq!(found, vec![("Кравцова".to_owned(), "Кравцов".to_owned())]);
+        let entries = [entry("Фонтар", &["Фонтар"]), entry("Звукоречев", &[])];
+        let found = suggest(["Обсудили Фонтар и Звукоречева, а также SQL"], &entries);
+        assert_eq!(found, vec![("Звукоречева".to_owned(), "Звукоречев".to_owned())]);
     }
 
     #[test]
