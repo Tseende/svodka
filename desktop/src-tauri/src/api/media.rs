@@ -12,6 +12,8 @@ use std::{
 use uuid::Uuid;
 
 const NO_SPEECH: &str = "Не удалось расшифровать запись: в ней не найдено речи. Проверьте, что микрофон и системный звук реагируют в «Проверить звук».";
+// Allow resuming after the UI's one-hour polling window.
+const AUDIO_JOB_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
 const FETCHED_JOB_RETENTION: Duration = Duration::from_secs(900);
 const UNFETCHED_JOB_RETENTION: Duration = Duration::from_secs(7200);
 
@@ -206,12 +208,29 @@ fn queue_audio_job(state: AppState, fields: Fields, upload: Upload) -> ApiResult
     let id = jobs.start()?;
     let worker_id = id.clone();
     tokio::spawn(async move {
-        let result = tokio::spawn(analyze_uploaded_audio(state, fields, upload, Some(worker_id.clone())))
-            .await
-            .unwrap_or_else(|error| Err(ApiError::internal(error)));
-        jobs.finish(&worker_id, result);
+        let work = analyze_uploaded_audio(state, fields, upload, Some(worker_id.clone()));
+        run_audio_job(&jobs, &worker_id, work, AUDIO_JOB_TIMEOUT).await;
     });
     Ok((StatusCode::ACCEPTED, Json(json!({"job_id":id}))))
+}
+
+async fn run_audio_job(
+    jobs: &AudioJobs,
+    id: &str,
+    work: impl std::future::Future<Output = AudioResult> + Send + 'static,
+    limit: Duration,
+) {
+    // Drop the async workflow on timeout. Already running blocking workers
+    // have their own process deadlines and cannot overwrite a finished job.
+    let result = tokio::spawn(tokio::time::timeout(limit, work)).await;
+    jobs.finish(id, match result {
+        Ok(Ok(response)) => response,
+        Ok(Err(_)) => Err(ApiError(
+            StatusCode::GATEWAY_TIMEOUT,
+            "Истекло время обработки аудио. Повторите попытку с более короткой записью.".into(),
+        )),
+        Err(error) => Err(ApiError::internal(error)),
+    });
 }
 
 pub(super) async fn audio_job_status(
@@ -547,7 +566,7 @@ async fn analyze_uploaded_audio(state: AppState, fields: Fields, upload: Upload,
             .map_or(0, |max| max + 1)
     });
     let metadata = json!({
-        "original_filename":upload.name, "transcription_requested_mode":mode,
+        "transcription_partial":result.partial, "original_filename":upload.name, "transcription_requested_mode":mode,
         "transcription_used_mode":result.used_mode, "transcription_engine":result.engine,
         "transcription_elapsed_seconds":(start.elapsed().as_secs_f64()*1000.0).round()/1000.0,
         "transcription_cost_usd":result.cost, "transcription_fallback_reason":result.fallback,
@@ -1196,6 +1215,21 @@ mod tests {
             }, .. }),
         ));
     }
+    #[test]
+    fn stalled_job_releases_capacity_and_returns_a_terminal_error() {
+        tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap().block_on(async {
+            let jobs = AudioJobs::default();
+            let id = jobs.start().unwrap();
+            let other = jobs.start().unwrap();
+            assert!(jobs.start().is_err());
+            run_audio_job(&jobs, &id, std::future::pending(), Duration::from_millis(1)).await;
+            jobs.finish(&id, Ok((StatusCode::OK, json!({}))));
+            assert_eq!(jobs.response(&id).unwrap().status(), StatusCode::GATEWAY_TIMEOUT);
+            assert_eq!(jobs.response(&other).unwrap().status(), StatusCode::ACCEPTED);
+            assert!(jobs.start().is_ok());
+        });
+    }
+
     #[test]
     fn unread_results_do_not_block_new_audio_jobs() {
         let jobs = AudioJobs::default();

@@ -14,6 +14,12 @@ function renderChatMessages(messages) {
     });
 }
 
+function clearChatDraft() {
+    if (!chatInput) return;
+    chatInput.value = '';
+    chatInput.style.height = '';
+}
+
 function updateChatVisibility() {
     const ready = Boolean(currentAnalysisId && currentAnalysis);
     if (chatInput) {
