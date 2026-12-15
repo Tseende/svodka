@@ -59,6 +59,7 @@ async function saveAnalysis(result, transcriptId = null) {
     [
         'analysis_type_label',
         'transcription_requested_mode',
+        'transcription_partial',
         'transcription_used_mode',
         'transcription_engine',
         'transcription_elapsed_seconds',
@@ -267,6 +268,9 @@ async function openTranscriptHit(hit) {
     const text = feedVariantEls.transcription?.querySelector('.transcription-text');
     if (!text) return;
     if (segments?.length) feedShowTimedTranscript(text, segments);
+    else if (text.dataset.timed === 'true') {
+        text.closest('.transcription-wrap')?.querySelector('.transcription-view-toggle')?.click();
+    }
     if (text.classList.contains('is-collapsed')) text.closest('.transcription-wrap')?.querySelector('.msg-more')?.click();
     const turn = hit.segment_idx == null ? null : text.querySelector(`[data-segment-index="${Number(hit.segment_idx)}"]`);
     requestAnimationFrame(() => {
@@ -502,7 +506,7 @@ async function loadAnalysisDetail(analysisId) {
         const data = await response.json();
         if (token !== historyDetailToken || transcriptInProgress()) return;
         if (data.status === 'success' && data.analysis) {
-            // Display the analysis
+            clearChatDraft();
             currentAnalysis = data.analysis.analysis_result;
             currentTranscription = data.analysis.transcription;
             currentAnalysisId = analysisId;
@@ -518,9 +522,7 @@ async function loadAnalysisDetail(analysisId) {
             resetVariants();
             renderAnalysisMetadata(data.analysis);
             updateResultTitle();
-            // The stored record carries no live warnings; the metadata line
-            // already flags a truncated report for history entries.
-            renderAnalysisWarnings([]);
+            renderAnalysisWarnings([], data.analysis);
             const sourceSub = [
                 data.analysis.analysis_type_label || HistoryUtils.typeLabel(data.analysis.analysis_type),
                 data.analysis.analysis_type_label ? '' : HistoryUtils.lengthLabel(data.analysis.length_mode),

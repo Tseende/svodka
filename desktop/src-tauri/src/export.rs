@@ -55,8 +55,14 @@ static TIMECODE: LazyLock<Regex> =
 static DATE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}").unwrap());
 static SPEAKER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(Микрофон|Системный звук|Участник \d+|Собеседник \d+):\s+(.*)$").unwrap()
+    Regex::new(r"^(Микрофон|Системный звук|Участник \d+|Собеседник \d+|Говорящий не определён):\s+(.*)$").unwrap()
 });
+
+pub(crate) fn turn_text(line: &str) -> &str {
+    let Some(parts) = TIMECODE.captures(line) else { return line };
+    let body = parts.get(4).unwrap().as_str();
+    SPEAKER.captures(body).and_then(|speaker| speaker.get(2)).map_or(body, |text| text.as_str())
+}
 
 pub fn has_legacy_timecodes(text: &str) -> bool {
     text.lines()

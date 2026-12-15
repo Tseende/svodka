@@ -338,6 +338,7 @@ fn standalone_transcription_is_searchable_and_accepts_a_report_on_the_same_recor
                 .text("length_mode", "Medium")
                 .text("analysis_result", "")
                 .text("original_filename", "voice.ogg")
+                .text("transcription_partial", "true")
                 .text("transcription", "Согласовали релиз.")
                 .text("segments", r#"[{"start_ms":1200,"end_ms":3100,"text":"Согласовали релиз."}]"#))
             .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
@@ -350,6 +351,7 @@ fn standalone_transcription_is_searchable_and_accepts_a_report_on_the_same_recor
         assert!(renamed.status().is_success());
 
         let reopened: Value = request(Method::GET, &path).send().await.unwrap().json().await.unwrap();
+        assert_eq!(reopened["analysis"]["transcription_partial"], 1);
         assert_eq!(reopened["analysis"]["analysis_result"], "");
         assert_eq!(reopened["analysis"]["subtitle_timing"], "exact");
         let matches: Value = request(Method::GET, "history/search")
@@ -369,6 +371,7 @@ fn standalone_transcription_is_searchable_and_accepts_a_report_on_the_same_recor
         assert_eq!(history["history"].as_array().unwrap().len(), 1);
         assert_eq!(history["history"][0]["title"], "Голосовое о релизе");
         let report: Value = request(Method::GET, &path).send().await.unwrap().json().await.unwrap();
+        assert_eq!(report["analysis"]["transcription_partial"], 1);
         assert_eq!(report["analysis"]["analysis_result"], "Отчёт о релизе.");
         assert_eq!(report["analysis"]["transcription"], "Согласовали релиз.");
         assert_eq!(report["analysis"]["subtitle_timing"], "exact");

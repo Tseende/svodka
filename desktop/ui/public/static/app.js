@@ -196,6 +196,9 @@ window.addEventListener('drop', (event) => event.preventDefault());
 initFileDropZone();
 
 textInput.addEventListener('input', updatePrimaryActionState);
+window.addEventListener('storage', event => {
+    if (event.key === CALL_CLEANUP_STORAGE_KEY || event.key === null) updatePrimaryActionState();
+});
 
 if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
     navigator.mediaDevices.addEventListener('devicechange', () => {
@@ -414,7 +417,7 @@ async function analyzeAudio(transcribeOnly, { recording, file }) {
     formData.append('length_mode', lengthMode?.value || 'Medium');
     formData.append('transcription_mode', transcriptionMode);
     formData.append('transcribe_only', transcribeOnly);
-    formData.append('cleanup_transcript', String(localStorage.getItem(CALL_CLEANUP_STORAGE_KEY) === 'true'));
+    formData.append('cleanup_transcript', String(cleanupEnabled()));
     feedProgressStep('prepare', 'Передаём запись локальному сервису');
     return submitAudioJob(formData, isCallRecording ? callRecordingId : null);
 }
@@ -523,7 +526,7 @@ async function displayTranscriptionResult(result, recording) {
     currentTranscription = result.transcription;
     currentAnalysisFilename = result.metadata?.original_filename || null;
     updateResultTitle();
-    renderAnalysisWarnings(result.warnings);
+    renderAnalysisWarnings(result.warnings, result.metadata);
     feedProgressDone('Расшифровка готова', result.status === 'transcribed');
     const { message, action } = renderStandaloneTranscript(result, { recording });
     action.disabled = true;
@@ -624,7 +627,7 @@ async function displayResults(result, recording, { saved, title = null } = {}) {
     resetVariants();
     updateResultTitle();
     renderAnalysisMetadata(result.metadata || {});
-    renderAnalysisWarnings(result.warnings);
+    renderAnalysisWarnings(result.warnings, result.metadata);
     const report = feedShowReport({
         analysis: result.analysis,
         transcription: result.transcription,
@@ -721,10 +724,14 @@ function buildReportLabel(metadata) {
     return ` · ${wordCount} слов${compressed}${truncated}`;
 }
 
-function renderAnalysisWarnings(warnings) {
+function renderAnalysisWarnings(warnings, metadata) {
     if (!analysisWarnings) return;
     analysisWarnings.textContent = '';
     const items = Array.isArray(warnings) ? warnings.filter(Boolean) : [];
+    if (isMetadataFlagSet(metadata?.transcription_partial)) {
+        const warning = 'Часть аудио не удалось расшифровать. Доступный текст сохранён.';
+        if (!items.includes(warning)) items.push(warning);
+    }
     if (!items.length) {
         analysisWarnings.style.display = 'none';
         return;
@@ -785,7 +792,7 @@ function clearAll() {
     audioInput.value = '';
     selectedUploadFile = null;
     fileInfo.textContent = 'Файл не выбран';
-    analysisType.value = Array.from(analysisType.options).find(option => !option.disabled).value;
+    analysisType.value = Array.from(analysisType.options).find(option => !option.disabled)?.value ?? '';
     syncCustomSelect(analysisType);
     
     hideResults();
@@ -799,10 +806,7 @@ function clearAll() {
     syncRecentSelection();
     resetVariants();
     setVariantActionsEnabled(false);
-    if (chatInput) {
-        chatInput.value = '';
-        chatInput.style.height = '';
-    }
+    clearChatDraft();
     updateChatVisibility();
     renderAnalysisMetadata({});
     renderAnalysisWarnings([]);

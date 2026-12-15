@@ -185,6 +185,7 @@ test('transcript correction is requested for calls and uploaded media, even with
     const source = fs.readFileSync('public/static/app.js', 'utf8');
     let preference = null;
     const analyze = vm.runInNewContext(
+        fs.readFileSync('public/static/modules/prefs.js', 'utf8') + '\n' +
         `${source.slice(source.indexOf('async function analyzeAudio('), source.indexOf('const AUDIO_PHASE_STEPS'))}\nanalyzeAudio`,
         {
             FormData,
@@ -242,6 +243,7 @@ test('opening a text report keeps its source without offering an audio transcrip
     const context = {
         API_BASE_URL: '',
         historyDetailToken: 0,
+        clearChatDraft() {},
         currentAnalysisId: null,
         analysisType: { options: [] },
         resultsSection: { scrollIntoView() {} },

@@ -685,6 +685,7 @@ async function feedOpenVariant(kind) {
 
 // ── Сценарии ─────────────────────────────────────────────────────────────────
 function feedStart(text, sub) {
+    clearChatDraft();
     historyDetailToken += 1;
     currentAnalysis = null;
     currentTranscription = null;

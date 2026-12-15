@@ -136,7 +136,7 @@ async fn save(State(state): State<AppState>, form: Multipart) -> ApiResult<Json<
             "report_word_count" | "diarization_speakers" => json!(text
                 .parse::<i64>()
                 .map_err(|_| ApiError::invalid(format!("Invalid number: {name}")))?),
-            "report_was_compressed" | "report_was_truncated" => json!(flag(&fields, name)?),
+            "transcription_partial" | "report_was_compressed" | "report_was_truncated" => json!(flag(&fields, name)?),
             _ => json!(text),
         };
         row.insert(name.clone(), item);

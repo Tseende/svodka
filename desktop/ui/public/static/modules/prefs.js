@@ -50,6 +50,10 @@ function updateServiceStatus(text) {
     }
 }
 
+function cleanupEnabled() {
+    return localStorage.getItem(CALL_CLEANUP_STORAGE_KEY) === 'true';
+}
+
 function updatePrimaryActionState() {
     if (!analyzeBtn) {
         return;
@@ -76,6 +80,7 @@ function updatePrimaryActionState() {
     analyzeBtn.disabled = busy || !analysisType.value;
     clearBtn.disabled = callRecordingActive;
     callParticipants.disabled = transcriptInProgress() || callRecordingPendingRead || Boolean(recordedBlob);
+    document.getElementById('cleanupNotice').hidden = !audioMode || !cleanupEnabled();
     transcribeOnlyBtn.hidden = !audioMode;
     transcribeOnlyBtn.disabled = busy;
 }
