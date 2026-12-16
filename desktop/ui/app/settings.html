@@ -1,6 +1,11 @@
         <section class="settings-view settings-window" aria-labelledby="settings-heading">
             <aside class="settings-sidebar">
                 <h1 id="settings-heading">Настройки</h1>
+                <label class="settings-search">
+                    <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+                    <input id="settingsSearch" type="search" placeholder="Поиск" aria-label="Найти настройку" autocomplete="off">
+                </label>
+                <div id="settingsMatches" hidden></div>
                 <nav aria-label="Разделы настроек" class="settings-nav">
                     <button class="nav-item settings-category" type="button" data-settings-panel="settings-capture" aria-controls="settings-capture">
                         <svg class="icon" aria-hidden="true"><use href="#i-microphone"></use></svg>

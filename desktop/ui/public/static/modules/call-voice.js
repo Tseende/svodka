@@ -11,6 +11,7 @@ const callVoice = (() => {
     const audio = document.getElementById('audioPlayback');
     const feedback = document.getElementById('recordingStatus');
     const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+    const setRibbonLevel = createVoiceRibbon(panel, reducedMotion);
     const sampleMs = 70;
     const barPitch = 5;
     const restLevel = 0.12;
@@ -47,6 +48,7 @@ const callVoice = (() => {
             phase -= 1;
             samples.shift();
             samples.push(Math.max(restLevel, Math.min(1, session.level)));
+            setRibbonLevel(session.level);
         }
         waveform.style.transform = `translateX(${-phase * barPitch}px)`;
         renderBars(samples);
@@ -76,7 +78,7 @@ const callVoice = (() => {
 
     function showElapsed(ms) {
         const seconds = Math.floor(ms / 1000);
-        const text = [Math.floor(seconds / 60), seconds % 60]
+        const text = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
             .map(value => String(value).padStart(2, '0')).join(':');
         if (timer.textContent !== text) timer.textContent = text;
     }
@@ -173,6 +175,7 @@ const callVoice = (() => {
         get reviewing() { return panel.dataset.mode === 'review'; },
         start(systemAudio) {
             session = { systemAudio, paused: false, level: 0, revision: 0 };
+            setRibbonLevel(0);
             samples.fill(restLevel);
             phase = 0;
             ringLevel = 0;
@@ -203,7 +206,7 @@ const callVoice = (() => {
             renderBars(samples.fill(restLevel));
             showElapsed(0);
             const label = retry ? 'Получить запись повторно' : 'Начать запись звонка';
-            caption.textContent = label;
+            caption.textContent = retry ? label : 'Готово к записи';
             setControl(retry ? 'retry' : 'mic', label);
         },
         async togglePlayback() {
