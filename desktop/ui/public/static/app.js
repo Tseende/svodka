@@ -145,6 +145,11 @@ if (chatInput) {
 function bindDesktopActions() {
     const actions = [
         ['callRecordBtn', () => void toggleCallRecording()],
+        ['importMeeting', () => {
+            if (!canSwitchTranscript()) return;
+            if (workspace.classList.contains('has-results')) startNewTranscript();
+            if (!workspace.classList.contains('has-results') && setInputMode('upload') !== false) audioInput.click();
+        }],
         ['analyzeBtn', () => void startAnalysis()],
         ['transcribeOnlyBtn', () => void startAnalysis(true)],
         ['stopWaitingBtn', () => analysisWaitController?.abort(new Error('Ожидание остановлено.'))],
@@ -156,6 +161,7 @@ function bindDesktopActions() {
             clearAll();
         }],
         ['newTranscript', () => startNewTranscript()],
+        ['toggleTheme', () => setThemePreference(resolveTheme(getPreferredTheme()) === 'light' ? 'dark' : 'light')],
         ['openSettings', () => void openSettingsWindow()],
     ];
     for (const [id, handler] of actions) {
@@ -294,7 +300,7 @@ async function runAnalysis({ id, source, transcribeOnly, recording, uploadedFile
             startAudioProgress(transcribeOnly);
             if (!id) {
                 id = await analyzeAudio(transcribeOnly, { recording, file: uploadedFile });
-                pendingAudioJob = { id, source, transcribeOnly, recording };
+                pendingAudioJob = { id, source, transcribeOnly, recording, uploadedFile };
             }
             wait = startAnalysisWait(3_600_000);
             result = await pollAudioJob(id, wait.signal, (snapshot, processing) => {
@@ -304,6 +310,7 @@ async function runAnalysis({ id, source, transcribeOnly, recording, uploadedFile
         }
         
         if (result && ['success', 'transcribed'].includes(result.status)) {
+            if (recording || (uploadedFile && !textAnalysis)) meetingPlayer.attach(recording || uploadedFile);
             if (transcribeOnly) await displayTranscriptionResult(result, recording);
             else {
                 if (result.status === 'success') consumeRecordedAudio(recording);
@@ -785,7 +792,7 @@ function clearAll() {
     audioInput.value = '';
     selectedUploadFile = null;
     fileInfo.textContent = 'Файл не выбран';
-    analysisType.value = Array.from(analysisType.options).find(option => !option.disabled).value;
+    analysisType.value = Array.from(analysisType.options).find(option => !option.disabled)?.value ?? '';
     syncCustomSelect(analysisType);
     
     hideResults();

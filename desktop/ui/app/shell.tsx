@@ -12,7 +12,7 @@ type DesktopWindow = Window & {
   __openSpeekInvoke?: typeof invoke;
   __openSpeekReportTemplatesChanged?: () => Promise<void>;
 };
-const scripts = ['preferences-migration.js','history-utils.js','spring.js','vendor/marked.umd.js', ...['icons','markdown','nav','theme','analysis-preferences','selects','input-tabs','call-participants','files','prefs','chat','feed','chat-reply','results','settings','report-templates','call-voice'].map(x => `modules/${x}.js`), 'native.js', 'app.js', 'updates.js'];
+const scripts = ['preferences-migration.js','history-utils.js','spring.js','vendor/marked.umd.js', ...['icons','markdown','nav','theme','analysis-preferences','selects','input-tabs','call-participants','files','prefs','voice-ribbon','meeting-player','chat','feed','chat-reply','results','settings','report-templates','call-voice'].map(x => `modules/${x}.js`), 'native.js', 'app.js', 'updates.js'];
 const settingsScripts = ['preferences-migration.js', 'spring.js', 'vendor/marked.umd.js', ...['icons','markdown','theme','settings-switch','analysis-preferences','selects','prefs','settings','report-templates'].map(x => `modules/${x}.js`), 'settings-window.js', 'modules/native-settings.js'];
 let started = false;
 const loadedScripts = new Set<string>();
@@ -82,6 +82,16 @@ export function Desktop({ html, settingsWindow = false }: { html: string; settin
     {historySearch && createPortal(
       <>
         <SvodkaWordmark />
+        <button type="button" className="icon-button history-order" aria-label="Сначала старые" title="Сначала старые"
+          onClick={event => {
+            const button = event.currentTarget;
+            const oldest = button.classList.toggle('oldest');
+            button.title = oldest ? 'Сначала новые' : 'Сначала старые';
+            button.setAttribute('aria-label', button.title);
+            document.dispatchEvent(new CustomEvent('history-order', { detail: { oldest } }));
+          }}>
+          <svg className="icon" aria-hidden="true"><use href="#i-sort" /></svg>
+        </button>
         <CommandButton header={historySearch.mount} region={historySearch.region} onQueryChange={publishHistoryQuery} />
       </>,
       historySearch.mount,

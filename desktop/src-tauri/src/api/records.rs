@@ -156,6 +156,7 @@ async fn save(State(state): State<AppState>, form: Multipart) -> ApiResult<Json<
 
 #[derive(Deserialize)]
 struct HistoryQuery {
+    oldest: Option<bool>,
     limit: Option<i64>,
     offset: Option<i64>,
     q: Option<String>,
@@ -171,6 +172,7 @@ async fn history(
                 query.limit.unwrap_or(50).clamp(1, 200),
                 query.offset.unwrap_or_default().max(0),
                 query.q.as_deref(),
+                query.oldest.unwrap_or(false),
             )
         })
         .await?;

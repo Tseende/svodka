@@ -73,6 +73,7 @@ function feedNode(tag, className, text) {
 function feedReveal(node) {
     if (!feedEl) return;
     requestAnimationFrame(() => {
+        if (!node.isConnected || !node.getClientRects().length) return;
         const end = feedEl.scrollHeight - feedEl.clientHeight;
         const top = Math.max(0, node.offsetTop - 12);
         feedEl.scrollTo({ top: Math.min(end, top), behavior: 'smooth' });
@@ -90,7 +91,32 @@ function feedAppend(node, { reveal = true } = {}) {
     return node;
 }
 
+const resultTabs = document.querySelector('.result-tabs');
+const resultTab = view => resultTabs.querySelector(`[data-view="${view}"]`);
+
+function selectResultView(view) {
+    if (resultTabs.hidden || resultTab(view).hidden) return;
+    feedEl.dataset.view = view;
+    for (const button of resultTabs.children) {
+        button.setAttribute('aria-pressed', String(button.dataset.view === view));
+    }
+    if (view === 'transcript' && !feedVariantEls.transcription?.isConnected) feedShowTranscription();
+    feedEl.scrollTop = view === 'chat' ? feedEl.scrollHeight : 0;
+}
+
+resultTabs.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (button) selectResultView(button.dataset.view);
+});
+
 function feedReset() {
+    meetingPlayer.reset();
+    resultTabs.hidden = true;
+    delete feedEl.dataset.view;
+    if (chatInput) {
+        chatInput.value = '';
+        chatInput.style.height = '';
+    }
     if (feedEl) feedEl.textContent = '';
     feedChipsEl = null;
     clearInterval(feedProgressRun?.timer);
@@ -396,7 +422,7 @@ function feedShowChips({ reveal = true } = {}) {
     if (feedChipsEl) feedChipsEl.remove();
     const wrap = feedNode('div', 'feed-chips');
     const kinds = ['summary', 'deep_dive'];
-    if (feedHasTranscription) kinds.push('transcription');
+
     if (feedStats?.available || (feedStats === null && feedSubtitleTiming === 'exact')) kinds.push('stats');
     kinds.forEach((kind) => {
         const chip = feedNode('button', 'feed-chip');
@@ -452,8 +478,22 @@ function renderTranscription(body, text) {
 function transcriptionTurn(timestamp, speaker, speech) {
     const turn = feedNode('li', 'transcription-turn');
     const heading = feedNode('div', 'transcription-turn-heading');
-    heading.appendChild(feedNode('span', 'transcription-time', timestamp));
-    if (speaker) heading.appendChild(feedNode('strong', 'transcription-speaker', speaker));
+    const time = feedNode(meetingPlayer.available ? 'button' : 'span', 'transcription-time', timestamp);
+    if (meetingPlayer.available) {
+        time.type = 'button';
+        time.title = 'Воспроизвести с этой реплики';
+        time.onclick = () => meetingPlayer.seek(timestamp);
+    }
+    heading.appendChild(time);
+    turn.dataset.timestamp = timestamp;
+    if (speaker) {
+        const number = speaker.match(/\d+$/)?.[0];
+        const badge = feedNode('span', 'speaker-badge', number || speaker[0]);
+        badge.setAttribute('aria-hidden', 'true');
+        turn.dataset.tone = number ? String((Number(number) + (speaker.startsWith('Собеседник') ? 0 : 3)) % 4)
+            : speaker === 'Микрофон' ? '0' : speaker === 'Системный звук' ? '1' : 'neutral';
+        heading.append(badge, feedNode('strong', 'transcription-speaker', speaker));
+    }
     turn.append(heading, feedNode('p', 'transcription-speech', speech));
     return turn;
 }
@@ -529,6 +569,7 @@ function feedShowTranscription(label = 'Расшифровка') {
         copyText: currentTranscription,
         download,
     });
+    message.classList.add('transcript-message');
     feedVariantEls.transcription = message;
     feedMarkChip('transcription', false);
     requestAnimationFrame(() => {
@@ -624,6 +665,10 @@ function buildStatsNode(stats) {
 }
 
 async function feedOpenVariant(kind) {
+    if (kind === 'transcription') {
+        selectResultView('transcript');
+        return;
+    }
     const meta = FEED_VARIANTS[kind];
     const existing = feedVariantEls[kind];
     if (existing && existing.isConnected) {
@@ -632,10 +677,6 @@ async function feedOpenVariant(kind) {
     }
     if (feedVariantPending.has(kind)) return;
     feedUser(meta.label);
-    if (kind === 'transcription') {
-        feedShowTranscription();
-        return;
-    }
     if (kind === 'stats') {
         await feedShowStats();
         return;
@@ -724,6 +765,9 @@ function feedShowReport({ analysis, transcription, metadata, fresh, sourceLabel,
         copyText: analysis,
         reportTitle: () => currentAnalysisTitle || currentAnalysisFilename || 'Отчёт',
     }, { fullWidth: true, animate: fresh });
+    resultTabs.hidden = false;
+    resultTab('transcript').hidden = !feedHasTranscription;
+    selectResultView('report');
     feedShowChips({ reveal: false });
     updateChatVisibility();
     return report;
