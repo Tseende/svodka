@@ -3,7 +3,7 @@ function createVoiceRibbon(panel, reducedMotion) {
     const canvas = panel.querySelector('.voice-ribbon');
     const ctx = canvas.getContext('2d');
     if (!ctx) return () => {};
-    const violet = ['#9574e2', '#b3a0ff', '#ddff8b', '#e2ff9f', '#adf1ca', '#a59afd', '#9478db'];
+    const violet = ['#7144cd', '#9660ed', '#5266dd', '#069b9e', '#12a68b', '#6379e1', '#7447d2'];
     const aurora = ['#538aff', '#7bcaff', '#58f2dd', '#72ffc3', '#78d9ff', '#9786ff', '#df96ff'];
     const amplitude = { value: 0.8, target: 0.8, velocity: 0, stiffness: 150, damping: 15, precision: 0.001 };
     let frame = 0, last = 0, phase = 2.2, level = 0, visible = false;
@@ -19,15 +19,16 @@ function createVoiceRibbon(panel, reducedMotion) {
         ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
         ctx.clearRect(0, 0, w, h);
         const mid = h * 0.51;
-        ctx.fillStyle = '#cec8ef33';
+        const dark = document.documentElement.dataset.theme === 'dark';
+        ctx.fillStyle = dark ? '#cec8ef33' : '#6658a738';
         for (let x = 0; x < w; x += 8) {
             const size = x % 40 === 0 ? 8 : 3;
             ctx.fillRect(x, mid - size / 2, 1, size);
         }
         const gradient = ctx.createLinearGradient(0, 0, w, 0);
-        const colors = document.documentElement.dataset.theme === 'dark' ? aurora : violet;
+        const colors = dark ? aurora : violet;
         colors.forEach((color, i) => gradient.addColorStop(i / (colors.length - 1), color));
-        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalCompositeOperation = dark ? 'lighter' : 'source-over';
         ctx.strokeStyle = gradient;
         const t = phase;
         for (let j = 0; j < 39; j++) {

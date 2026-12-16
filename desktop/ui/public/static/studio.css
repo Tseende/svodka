@@ -84,6 +84,19 @@
 .call-capture-panel .call-voice-button:hover:enabled,#callPauseBtn:hover:enabled {transform:translateY(-2px);background:color-mix(in srgb,var(--lime),white 25%);color:var(--studio-ink)}
 .call-capture-panel .call-voice-button[data-face=stop]:hover:enabled {background:#ffffff35}
 .call-capture-panel button:active:enabled {scale:.96}
+/* The light surface needs opaque controls and darker waveform ink. */
+:root:not([data-theme=dark]) :is(.call-capture-panel,.meeting-player) {
+  --ribbon-bg:radial-gradient(ellipse at 68% 48%,#ddf8f580,transparent 52%),linear-gradient(115deg,#f3efff,#fafaff 52%,#efefff);
+  --lime:#6144bd;
+  --studio-ink:white;
+  color:var(--text);
+  box-shadow:inset 0 0 0 1px #6857ae21;
+}
+:root:not([data-theme=dark]) .call-capture-panel :is(#callCaptureCaption,#callCaptureTimer) {color:var(--text)}
+:root:not([data-theme=dark]) .call-capture-panel :is(.call-voice-button,#callPauseBtn):hover:enabled {background:#5135a7}
+:root:not([data-theme=dark]) .call-capture-panel .call-voice-button[data-face=stop] {background:white;border-color:#ded9ee}
+:root:not([data-theme=dark]) .call-capture-panel .call-voice-button[data-face=stop]:hover:enabled {background:#ffe5ec}
+:root:not([data-theme=dark]) .call-voice-button>.call-voice-stop {background:#cc3453}
 .source-settings {margin-top:24px;padding-top:20px;border-top:1px solid var(--line)}
 .source-settings label,.call-participants legend {font-size:13px}
 .action-row {justify-content:center}
