@@ -67,13 +67,13 @@
                 <section class="settings-panel" id="settings-connection" aria-labelledby="settings-connection-title" hidden>
                     <header class="settings-panel-header">
                         <h2 tabindex="-1" id="settings-connection-title">Облачные модели</h2>
-                        <p>Выберите провайдера, чтобы подключить API-ключ и настроить модели.</p>
+                        <p>Подключите ключ и отдельно выберите, кому можно отправлять текст. Локальной расшифровке ключ не нужен.</p>
                     </header>
                     <div class="settings-surface settings-connection">
                         <p class="settings-summary" id="connectionLoadError" role="status" hidden></p>
                         <button class="btn btn-quiet btn-small" id="retrySettings" type="button" hidden>Повторить загрузку</button>
                         <div class="settings-field">
-                            <label for="keyProvider">API-провайдер</label>
+                            <label for="keyProvider">Управление API-ключами</label>
                             <select id="keyProvider" data-model-select>
                                 <option value="" selected disabled hidden>Выберите провайдера</option>
                                 <option value="openrouter">OpenRouter</option>
@@ -116,9 +116,22 @@
                         <h3 id="providerModelsTitle">Отчёты и чат</h3>
                         <div class="settings-surface">
                             <div class="settings-field">
+                                <label for="textProvider">Куда отправлять текст</label>
+                                <select id="textProvider">
+                                    <option value="">Не отправлять в облако</option>
+                                    <option value="openrouter">OpenRouter</option>
+                                    <option value="deepseek">DeepSeek напрямую</option>
+                                </select>
+                            </div>
+                            <div class="settings-field" id="upstreamField" hidden>
+                                <label for="openrouterUpstream">Исполнитель модели в OpenRouter</label>
+                                <input id="openrouterUpstream" type="text" maxlength="96" placeholder="Например: deepseek" spellcheck="false" autocomplete="off">
+                                <small>Укажите slug одного исполнителя из раздела Providers выбранной модели. Если он недоступен, текст не отправляется другому исполнителю.</small>
+                            </div>
+                            <div class="settings-field">
                                 <label for="modelAnalysis" id="modelAnalysisTitle">Модель анализа встреч</label>
                                 <select id="modelAnalysis" data-model-select aria-describedby="modelAnalysisHint"></select>
-                                <small id="modelAnalysisHint">Готовит отчёты, оценки и рекомендации по встречам.</small>
+                                <small id="modelAnalysisHint">Для отчётов, вариантов отчёта и явно включённой правки текста.</small>
                             </div>
                             <div class="settings-field">
                                 <label for="modelReasoning">Размышления модели при анализе</label>
@@ -153,7 +166,7 @@
                     <div class="settings-group" id="providerCleanup" hidden>
                         <div class="settings-surface">
                             <label class="settings-row">
-                                <span><strong>Исправлять расшифровку</strong><small>Отправлять текст звонка или файла подключённому ИИ-провайдеру для правки, даже без отчёта. Аудио при локальном распознавании не отправляется. Метки говорящих и таймкоды сохраняются.</small></span>
+                                <span><strong>Исправлять расшифровку</strong><small>Отправлять текст звонка или файла выбранной модели отчёта для правки, даже без отчёта. Аудио при локальном распознавании не отправляется. Метки говорящих и таймкоды сохраняются.</small></span>
                                 <span class="settings-switch"><input type="checkbox" role="switch" id="callTranscriptCleanup" disabled><span class="settings-switch-track" aria-hidden="true"></span></span>
                             </label>
                         </div>

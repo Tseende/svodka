@@ -38,6 +38,8 @@ const actions = [
 for (const [id, handler] of actions) {
     document.getElementById(id).addEventListener('click', handler);
 }
+document.getElementById('textProvider').addEventListener('change', syncRouteDraft);
+document.getElementById('openrouterUpstream').addEventListener('input', syncSettingsActions);
 providerPicker.addEventListener('change', () => selectKeyProvider(providerPicker.value));
 document.getElementById('providerKeyInput').addEventListener('input', ({ currentTarget }) => {
     if (currentTarget.value.trim()) keyDrafts.set(selectedKeyProvider, currentTarget.value);

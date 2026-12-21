@@ -2,7 +2,7 @@ mod secrets;
 
 use super::{ApiError, ApiResult};
 use crate::providers::{
-    effective_model, ProviderSettings, DEEPSEEK_MODELS, DEFAULT_MODEL, SUPPORTED_MODELS,
+    resolve_route, valid_upstream, ProviderSettings, DEEPSEEK_MODELS, DEFAULT_MODEL, SUPPORTED_MODELS,
 };
 use axum::http::StatusCode;
 use secrets::{NativeStore, SecretStore, NAMES};
@@ -34,10 +34,10 @@ pub(super) struct Config {
 
 impl Config {
     fn available_models(&self) -> &'static [&'static str] {
-        if self.provider.deepseek_api_key.is_empty() {
-            SUPPORTED_MODELS
-        } else {
+        if self.provider.text_provider == "deepseek" {
             DEEPSEEK_MODELS
+        } else {
+            SUPPORTED_MODELS
         }
     }
 
@@ -45,10 +45,10 @@ impl Config {
         let model = requested
             .filter(|value| !value.is_empty())
             .unwrap_or(&self.analysis_model);
-        if !SUPPORTED_MODELS.contains(&model) {
+        if !SUPPORTED_MODELS.contains(&model) && !DEEPSEEK_MODELS.contains(&model) {
             return Err(ApiError::bad_request("Unsupported analysis model"));
         }
-        Ok(effective_model(&self.provider, model).into())
+        Ok(model.into())
     }
 }
 
@@ -130,7 +130,8 @@ impl Settings {
             "ANALYSIS_REASONING",
         ] {
             if let Ok(value) = std::env::var(key) {
-                values.insert(key.into(), value);
+                // An inherited default must not override a route saved by the user.
+                values.entry(key.into()).or_insert(value);
             }
         }
         Ok(Self {
@@ -152,14 +153,20 @@ impl Settings {
                 default.to_owned()
             }
         };
+        // Keep a saved model even if it is retired. Never silently pick DEFAULT_MODEL in its place.
+        let saved_model = |name| values.get(name).cloned().unwrap_or_else(|| DEFAULT_MODEL.into());
         Config {
             provider: ProviderSettings {
+                text_provider: value("TEXT_PROVIDER"),
+                openrouter_upstream: value("OPENROUTER_UPSTREAM"),
+                cleanup_model: saved_model("ANALYSIS_MODEL"),
+                route_revision: value("TEXT_ROUTE_REVISION"),
                 openrouter_api_key: value("OPENROUTER_API_KEY"),
                 deepseek_api_key: value("DEEPSEEK_API_KEY"),
                 analysis_reasoning: choice("ANALYSIS_REASONING", REASONING, "high"),
             },
-            analysis_model: choice("ANALYSIS_MODEL", SUPPORTED_MODELS, DEFAULT_MODEL),
-            chat_model: choice("CHAT_MODEL", SUPPORTED_MODELS, DEFAULT_MODEL),
+            analysis_model: saved_model("ANALYSIS_MODEL"),
+            chat_model: saved_model("CHAT_MODEL"),
             transcription_model: choice("TRANSCRIPTION_MODEL", &WHISPER_MODELS, WHISPER_MODELS[0]),
             github_token: value("GITHUB_TOKEN"),
         }
@@ -179,7 +186,11 @@ impl Settings {
                 "openrouter_configured": !openrouter.is_empty(), "openrouter_key_masked": mask(openrouter),
                 "deepseek_configured": !deepseek.is_empty(), "deepseek_key_masked": mask(deepseek),
                 "settings_file": self.path, "data_dir": self.path.parent(),
-                "analysis_model": config.model(None)?, "chat_model": config.model(Some(&config.chat_model))?,
+                "text_provider": config.provider.text_provider, "openrouter_upstream": config.provider.openrouter_upstream,
+                "analysis_model": config.analysis_model, "chat_model": config.chat_model,
+                "analysis_route": resolve_route(&config.provider, &config.analysis_model).ok(),
+                "chat_route": resolve_route(&config.provider, &config.chat_model).ok(),
+                "models_by_provider": {"deepseek": DEEPSEEK_MODELS, "openrouter": SUPPORTED_MODELS},
                 "analysis_models": config.available_models(),
                 "transcription_model": config.transcription_model, "transcription_models": WHISPER_MODELS,
                 "analysis_reasoning": config.provider.analysis_reasoning, "reasoning_levels": REASONING,
@@ -234,11 +245,18 @@ impl Settings {
             updates.insert("OPENROUTER_API_KEY", String::new());
         }
         let current = Self::config_from(&values);
-        let text_models = match updates.get("DEEPSEEK_API_KEY") {
-            Some(key) if !key.is_empty() => DEEPSEEK_MODELS,
-            Some(_) => SUPPORTED_MODELS,
-            None => current.available_models(),
-        };
+        for (field, name) in [("text_provider", "TEXT_PROVIDER"), ("openrouter_upstream", "OPENROUTER_UPSTREAM")] {
+            if let Some(raw) = payload.get(field) {
+                let v = raw.as_str().ok_or_else(|| invalid("Неверный формат маршрута"))?.trim();
+                if (field == "text_provider" && !matches!(v, "" | "deepseek" | "openrouter"))
+                    || (field == "openrouter_upstream" && !v.is_empty() && !valid_upstream(v)) {
+                    return Err(invalid("Укажите один поддерживаемый маршрут."));
+                }
+                updates.insert(name, v.to_owned());
+            }
+        }
+        let target = updates.get("TEXT_PROVIDER").unwrap_or(&current.provider.text_provider).clone();
+        let text_models = if target == "deepseek" { DEEPSEEK_MODELS } else { SUPPORTED_MODELS };
         for (field, name, allowed) in [
             ("analysis_model", "ANALYSIS_MODEL", text_models),
             ("chat_model", "CHAT_MODEL", text_models),
@@ -262,8 +280,25 @@ impl Settings {
             }
             updates.insert(name, choice.into());
         }
+        if updates.contains_key("TEXT_PROVIDER") && !target.is_empty() {
+            if target == "openrouter" && !valid_upstream(updates.get("OPENROUTER_UPSTREAM").unwrap_or(&current.provider.openrouter_upstream)) {
+                return Err(invalid("Укажите одного исполнителя OpenRouter."));
+            }
+            if [updates.get("ANALYSIS_MODEL").unwrap_or(&current.analysis_model),
+                updates.get("CHAT_MODEL").unwrap_or(&current.chat_model)].iter().any(|m| !text_models.contains(&m.as_str())) {
+                return Err(invalid("Укажите модели отчёта и чата для выбранного подключения."));
+            }
+        }
         if updates.is_empty() {
             return Err(invalid("Nothing to save"));
+        }
+        // A newly configured account is a different destination, even if its model/URL match.
+        // Persist an opaque random revision, never any material derived from the credentials.
+        let active_key = if target == "deepseek" { "DEEPSEEK_API_KEY" } else { "OPENROUTER_API_KEY" };
+        if !target.is_empty() && ["TEXT_PROVIDER", "ANALYSIS_MODEL", "CHAT_MODEL", active_key].iter()
+            .chain((target == "openrouter").then_some(&"OPENROUTER_UPSTREAM"))
+            .any(|k| updates.get(k).is_some_and(|v| values.get(*k) != Some(v))) {
+            updates.insert("TEXT_ROUTE_REVISION", uuid::Uuid::new_v4().to_string());
         }
         let mut next = values.clone();
         let mut source = if self.path.exists() {
@@ -458,6 +493,41 @@ mod secret_tests {
         assert!(!std::fs::read_to_string(dir.path().join(".env"))
             .unwrap()
             .contains("OPENSPEEK_DISABLED_DEEPSEEK_API_KEY"));
+    }
+
+    #[test]
+    fn legacy_keys_never_choose_a_route_and_rekey_cannot_silently_change_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Mock::default());
+        let open = || Settings::open_with_store(dir.path(), Box::new(store.clone()), true).unwrap();
+        std::fs::write(dir.path().join(".env"), "OPENROUTER_API_KEY=mock-router\nDEEPSEEK_API_KEY=mock-direct\nANALYSIS_MODEL=qwen/qwen3.7-plus\nEXTRA=unchanged\n").unwrap();
+        let settings = open();
+        let snapshot = settings.snapshot().unwrap();
+        assert_eq!(snapshot["settings"]["analysis_model"], "qwen/qwen3.7-plus");
+        assert!(snapshot["settings"]["analysis_route"].is_null());
+        for body in [json!({"text_provider":"deepseek"}),json!({"text_provider":"openrouter"}),
+            json!({"text_provider":"openrouter", "openrouter_upstream":"upstream,second"})] {
+            assert!(settings.update(&body).is_err());
+        }
+        let selected = settings.update(&json!({"text_provider":"openrouter","openrouter_upstream":"together/turbo"})).unwrap();
+        let route = selected["settings"]["analysis_route"].clone();
+        assert_eq!(route["model"],"qwen/qwen3.7-plus");
+        assert_eq!(route["upstream"],"together/turbo");
+        assert!(!route["revision"].as_str().unwrap().is_empty());
+        assert_eq!(open().snapshot().unwrap()["settings"]["analysis_route"],route);
+        let unrelated = settings.update(&json!({"deepseek_api_key":"another-direct"})).unwrap();
+        assert_eq!(unrelated["settings"]["analysis_route"],route);
+        let rekey = settings.update(&json!({"openrouter_api_key":"another-router"})).unwrap();
+        assert_ne!(rekey["settings"]["analysis_route"]["revision"],route["revision"]);
+        let removed = settings.update(&json!({"disconnect_openrouter":true})).unwrap();
+        assert_eq!(removed["settings"]["text_provider"],"openrouter");
+        assert_eq!(removed["settings"]["deepseek_configured"],true);
+        assert!(removed["settings"]["analysis_route"].is_null());
+        let direct = settings.update(&json!({"text_provider":"deepseek","analysis_model":"deepseek-flash","chat_model":"deepseek-v4-pro"})).unwrap();
+        assert_eq!(direct["settings"]["analysis_route"]["model"],"deepseek-flash");
+        assert!(direct["settings"]["analysis_route"]["upstream"].is_null());
+        let file = std::fs::read_to_string(dir.path().join(".env")).unwrap();
+        assert!(file.contains("EXTRA=unchanged") && !file.contains("another-direct"));
     }
 
     #[test]

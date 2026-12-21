@@ -1,6 +1,8 @@
 // ===== settings — API key, models (page «Настройки») =====
 
 const MODEL_LABELS = {
+    'deepseek-flash': 'DeepSeek Flash (прямой API)',
+    'deepseek-v4-pro': 'DeepSeek V4 Pro (прямой API)',
     'deepseek/deepseek-v4.1-flash-1017': 'DeepSeek V4.1 Flash 1017',
     'google/gemini-3.8-flash': 'Gemini 3.8 Flash',
     'qwen/qwen3.8-flash': 'Qwen 3.8 Flash',
@@ -85,13 +87,13 @@ function fillReasoningSelect(el, levels, selected) {
 
 const KEY_PROVIDERS = {
     openrouter: { name: 'OpenRouter', placeholder: 'sk-or-v1-…', url: 'https://openrouter.ai/keys',
-        description: 'Ключ OpenRouter нужен для Whisper. Он также используется для отчётов и чата, если ключ DeepSeek не добавлен.' },
+        description: 'Ключ для OpenRouter. Для текста выберите маршрут ниже; для облачной расшифровки нужен отдельный выбор режима.' },
     deepseek: { name: 'DeepSeek', placeholder: 'sk-…', url: 'https://platform.deepseek.com/api_keys',
-        description: 'Сохранение ключа DeepSeek переключает отчёты и чат на этого провайдера.' },
+        description: 'Сохранение ключа само по себе не переключает провайдера текста.' },
 };
 const settingsGroups = {
     models: {
-        fields: { analysis_model: 'modelAnalysis', chat_model: 'modelChat', analysis_reasoning: 'modelReasoning' },
+        fields: { text_provider: 'textProvider', openrouter_upstream: 'openrouterUpstream', analysis_model: 'modelAnalysis', chat_model: 'modelChat', analysis_reasoning: 'modelReasoning' },
         button: 'saveModelsBtn',
         hint: 'modelsHint',
         section: 'providerModels',
@@ -163,11 +165,38 @@ function syncSettingsActions() {
     setSettingsDirty('connection', connectionDirty);
 }
 
-// Report and chat requests prefer a configured DeepSeek key. Whisper always uses OpenRouter.
+// Credentials and consent to use a particular route are separate.
 function activeTextProvider(settings) {
-    if (settings?.deepseek_configured) return 'deepseek';
-    if (settings?.openrouter_configured) return 'openrouter';
-    return '';
+    return Object.hasOwn(KEY_PROVIDERS, settings?.text_provider) ? settings.text_provider : '';
+}
+
+function modelChoices(s, provider) {
+    return s?.models_by_provider?.[provider] || [];
+}
+
+function syncRouteDraft() {
+    const provider = document.getElementById('textProvider').value;
+    document.getElementById('upstreamField').hidden = provider !== 'openrouter';
+    const choices = modelChoices(connectionSettings, provider);
+    for (const id of ['modelAnalysis', 'modelChat']) {
+        const el = document.getElementById(id);
+        const previous = el.value;
+        const saved = savedValues.get(id);
+        const selected = choices.includes(previous) ? previous : choices.includes(saved) ? saved : '';
+        fillModelSelect(el, choices, selected);
+        if (!selected) {
+            const placeholder = document.createElement('option');
+            placeholder.value = '';
+            placeholder.textContent = 'Выберите модель';
+            el.prepend(placeholder);
+            el.value = '';
+        }
+        if (!provider) {
+            fillModelSelect(el, saved ? [saved] : [], saved);
+        }
+        el.disabled = !provider;
+        renderCustomSelectOptions(el);
+    }
 }
 
 function providerStatus(provider) {
@@ -182,8 +211,8 @@ function renderConnectionRouting() {
 
     const provider = activeTextProvider(connectionSettings);
     document.getElementById('textProviderRoute').textContent = provider
-        ? KEY_PROVIDERS[provider].name
-        : 'Нужен API-ключ OpenRouter или DeepSeek';
+        ? [KEY_PROVIDERS[provider].name, provider === 'openrouter' ? connectionSettings.openrouter_upstream : '', connectionSettings.analysis_model, connectionSettings.analysis_route ? '' : 'маршрут не готов'].filter(Boolean).join(' · ')
+        : 'Не выбран. Текст не отправляется.';
 
     let transcriptionRoute = 'Локально · GigaAM';
     if (savedValues.get('transcriptionMode') === CLOUD_TRANSCRIPTION_MODE) {
@@ -209,7 +238,6 @@ function renderProviderStatus() {
     const disconnect = document.getElementById('disconnectProviderBtn');
     disconnect.hidden = !saved;
     disconnect.textContent = 'Отключить ' + KEY_PROVIDERS[selectedKeyProvider].name;
-    document.getElementById('providerModels').hidden = selectedKeyProvider !== activeTextProvider(connectionSettings);
     document.getElementById('providerWhisper').hidden = !(selectedKeyProvider === 'openrouter' && saved);
 
     document.getElementById('providerDescription').textContent = KEY_PROVIDERS[selectedKeyProvider].description;
@@ -255,10 +283,27 @@ async function updateRecordingFolder(command = 'recording_folder') {
 }
 
 function renderSettings(s, applied = {}) {
+    const previousRevision = connectionSettings?.analysis_route?.revision;
+    const routeChanged = connectionSettings && previousRevision !== s.analysis_route?.revision;
     connectionSettings = s;
-    cleanup.disabled = !activeTextProvider(s);
+    document.getElementById('providerModels').hidden = false;
+    for (const [key, id] of [['text_provider', 'textProvider'], ['openrouter_upstream', 'openrouterUpstream']]) {
+        const el = document.getElementById(id);
+        const dirty = savedValues.has(id) && el.value !== savedValues.get(id) && el.value !== applied[key];
+        const value = key === 'text_provider' ? activeTextProvider(s) : s[key] || '';
+        savedValues.set(id, value);
+        if (!dirty) el.value = value;
+        if (el.tagName === 'SELECT') syncCustomSelect(el);
+    }
+    const routeProvider = document.getElementById('textProvider').value;
+    document.getElementById('upstreamField').hidden = routeProvider !== 'openrouter';
+    cleanup.disabled = !s.analysis_route;
     document.getElementById('providerCleanup').hidden = cleanup.disabled;
-    if (cleanup.disabled) localStorage.removeItem(CALL_CLEANUP_STORAGE_KEY);
+    // A provider change is not consent for the new destination; require another cleanup opt-in.
+    if (cleanup.disabled || routeChanged || applied.text_provider !== undefined || applied.openrouter_upstream !== undefined || applied.analysis_model !== undefined) {
+        localStorage.removeItem(CALL_CLEANUP_STORAGE_KEY);
+        savedValues.delete(cleanup.id);
+    }
     if (cleanup.disabled || !savedValues.has(cleanup.id)) {
         const enabled = !cleanup.disabled && localStorage.getItem(CALL_CLEANUP_STORAGE_KEY) === 'true';
         setCleanupChecked(enabled, false);
@@ -301,6 +346,7 @@ function renderSettings(s, applied = {}) {
         }
         renderCustomSelectOptions(select);
     }
+    syncRouteDraft();
     syncSettingsActions();
 }
 
@@ -385,6 +431,12 @@ async function saveSettingGroup(group) {
     if (savingSettings || !Object.keys(changes).length || (!connectionSettings && !changes.transcription_mode)) return;
     const { hint } = settingsGroups[group];
     const { transcription_mode: mode, cleanup_transcript: correct, ...settings } = changes;
+    if (group === 'models' && document.getElementById('textProvider').value) {
+        if (!document.getElementById('modelAnalysis').value || !document.getElementById('modelChat').value) {
+            setSettingsFeedback(hint, 'Выберите обе модели для этого подключения.', true);
+            return;
+        }
+    }
     savingSettings = true;
     syncSettingsActions();
     setSettingsFeedback(hint, 'Применяем настройки…');
