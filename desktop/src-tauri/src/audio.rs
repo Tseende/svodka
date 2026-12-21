@@ -17,13 +17,13 @@ pub struct AudioState(Arc<SharedState>);
 struct SharedState {
     inner: Mutex<Inner>,
     dictation_enabled: AtomicBool,
+    draft_store: Mutex<Option<Arc<crate::store::Store>>>,
 }
 #[derive(Default)]
 struct Inner {
     active: Option<Session>,
     finalizing: bool,
     installing_update: bool,
-    last_call: Option<FinishedRecording>,
     last_dictation: Option<FinishedRecording>,
 }
 type FinishedRecording = (uuid::Uuid, Arc<tempfile::NamedTempFile>);
@@ -121,6 +121,21 @@ pub struct RecordingResult {
     partial: bool,
 }
 
+impl AudioState {
+    /// Installed when the authenticated local backend is initialized.
+    pub(crate) fn set_draft_store(&self, store: Arc<crate::store::Store>) -> Result<(), String> {
+        *self.0.draft_store.lock().map_err(|e| e.to_string())? = Some(store);
+        Ok(())
+    }
+    fn draft_store(&self) -> Result<Option<Arc<crate::store::Store>>, String> {
+        Ok(self
+            .0
+            .draft_store
+            .lock()
+            .map_err(|e| e.to_string())?
+            .clone())
+    }
+}
 pub fn is_recording(state: &AudioState) -> bool {
     // A busy lock covers recording startup and other audio operations. Fail closed without blocking the UI event loop.
     state
@@ -148,7 +163,11 @@ pub fn configure_dictation(
     let _guard = if !enabled && dictation_enabled(state) {
         let message = || "Завершите диктовку, прежде чем её отключить.".to_owned();
         let inner = state.0.inner.try_lock().map_err(|_| message())?;
-        if inner.active.as_ref().is_some_and(|session| !session.meeting) {
+        if inner
+            .active
+            .as_ref()
+            .is_some_and(|session| !session.meeting)
+        {
             return Err(message());
         }
         Some(inner)
@@ -295,17 +314,36 @@ fn stop_recording_blocking(state: &AudioState) -> Result<RecordingResult, String
         session
     };
     let _ = session.stop.send(());
-    let recorded = session.thread.join();
-    let mut inner = state.0.inner.lock().map_err(|e| e.to_string())?;
-    inner.finalizing = false;
-    let recorded = recorded.map_err(|_| "Recording thread failed".to_string())??;
+    let captured = session.thread.join();
+    // Do not block status polling on a potentially large disk copy.
+    // Keep the finalizing flag set until the durable recording is committed.
+    let result = captured
+        .map_err(|_| "Recording thread failed".to_owned())
+        .and_then(|r| r)
+        .and_then(|recorded| finish_capture(state, session.meeting, recorded));
+    state.0.inner.lock().map_err(|e| e.to_string())?.finalizing = false;
+    result
+}
+fn finish_capture(
+    state: &AudioState,
+    meeting: bool,
+    recorded: Recorded,
+) -> Result<RecordingResult, String> {
     let id = uuid::Uuid::new_v4();
-    let slot = if session.meeting {
-        &mut inner.last_call
+    if meeting {
+        let store = state
+            .draft_store()?
+            .ok_or("Хранилище записей недоступно.")?;
+        store.save_recording_draft(id, &recorded.file, recorded.duration_ms, recorded.partial)
+            .map_err(|_| "Не удалось сохранить запись на диске. Проверьте свободное место и доступ к каталогу приложения.".to_owned())?;
     } else {
-        &mut inner.last_dictation
-    };
-    *slot = Some((id, Arc::new(recorded.file)));
+        state
+            .0
+            .inner
+            .lock()
+            .map_err(|e| e.to_string())?
+            .last_dictation = Some((id, Arc::new(recorded.file)));
+    }
     Ok(RecordingResult {
         recording_id: id.to_string(),
         duration_ms: recorded.duration_ms,
@@ -318,9 +356,8 @@ pub fn finished_recording(
 ) -> Result<Option<Arc<tempfile::NamedTempFile>>, String> {
     let inner = state.0.inner.lock().map_err(|error| error.to_string())?;
     Ok(inner
-        .last_call
+        .last_dictation
         .iter()
-        .chain(inner.last_dictation.iter())
         .find(|(current, _)| uuid::Uuid::parse_str(id) == Ok(*current))
         .map(|(_, file)| file.clone()))
 }
@@ -329,11 +366,24 @@ pub fn archive_recording(
     id: &str,
     directory: &std::path::Path,
 ) -> Result<PathBuf, String> {
-    let source = finished_recording(state, id)?.ok_or("No completed recording")?;
+    let mut source = if let Some(path) = state
+        .draft_store()?
+        .map(|s| s.draft_audio_path(id))
+        .transpose()
+        .map_err(|e| e.to_string())?
+        .flatten()
+    {
+        std::fs::File::open(path).map_err(|e| e.to_string())?
+    } else {
+        finished_recording(state, id)?
+            .ok_or("No completed recording")?
+            .reopen()
+            .map_err(|e| e.to_string())?
+    };
     let target = directory.join(format!("openspeek-{}.wav", uuid::Uuid::new_v4()));
-    let copy = || -> std::io::Result<()> {
+    let mut copy = || -> std::io::Result<()> {
         let mut staging = tempfile::NamedTempFile::new_in(directory)?;
-        std::io::copy(&mut source.reopen()?, staging.as_file_mut())?;
+        std::io::copy(&mut source, staging.as_file_mut())?;
         staging.as_file().sync_all()?;
         staging.persist_noclobber(&target)?;
         Ok(())
@@ -347,14 +397,14 @@ pub fn discard_recording(
     recording_id: String,
 ) -> Result<(), String> {
     let mut inner = state.0.inner.lock().map_err(|e| e.to_string())?;
-    let inner = &mut *inner;
-    for slot in [&mut inner.last_call, &mut inner.last_dictation] {
-        if slot
-            .as_ref()
-            .is_some_and(|(id, _)| uuid::Uuid::parse_str(&recording_id) == Ok(*id))
-        {
-            *slot = None;
-        }
+    // Existing UI also releases audio after processing. Only explicit authenticated
+    // draft deletion is allowed to destroy a durable call or its partial transcript.
+    if inner
+        .last_dictation
+        .as_ref()
+        .is_some_and(|(id, _)| uuid::Uuid::parse_str(&recording_id) == Ok(*id))
+    {
+        inner.last_dictation = None;
     }
     Ok(())
 }
@@ -1074,17 +1124,49 @@ mod tests {
     }
 
     #[test]
+    fn only_calls_persist_before_success_and_archive_is_an_independent_copy() {
+        let state = AudioState::default();
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::store::Store::new(dir.path().join("test.db")));
+        store.init().unwrap();
+        let recording = || {
+            let mut file = tempfile::NamedTempFile::new().unwrap();
+            file.write_all(b"synthetic-only").unwrap();
+            Recorded {
+                file,
+                duration_ms: 17,
+                partial: false,
+            }
+        };
+        assert!(finish_capture(&state, true, recording()).is_err());
+        state.set_draft_store(store.clone()).unwrap();
+        let dictation = finish_capture(&state, false, recording()).unwrap();
+        assert!(finished_recording(&state, &dictation.recording_id)
+            .unwrap()
+            .is_some());
+        assert!(store.list_recording_drafts().unwrap().is_empty());
+        let call = finish_capture(&state, true, recording()).unwrap();
+        assert!(finished_recording(&state, &call.recording_id)
+            .unwrap()
+            .is_none());
+        let dest = tempfile::tempdir().unwrap();
+        let copy = archive_recording(&state, &call.recording_id, dest.path()).unwrap();
+        assert!(store.delete_recording_draft(&call.recording_id).unwrap());
+        assert_eq!(std::fs::read(copy).unwrap(), b"synthetic-only");
+    }
+
+    #[test]
     fn finished_recording_lookup_matches_id_and_keeps_file_alive_for_a_reader() {
         let state = AudioState::default();
         let id = uuid::Uuid::new_v4();
         let file = tempfile::NamedTempFile::new().unwrap();
         let path = file.path().to_owned();
-        state.0.inner.lock().unwrap().last_call = Some((id, Arc::new(file)));
+        state.0.inner.lock().unwrap().last_dictation = Some((id, Arc::new(file)));
         assert!(finished_recording(&state, "invalid").unwrap().is_none());
         let reader = finished_recording(&state, &id.to_string())
             .unwrap()
             .unwrap();
-        state.0.inner.lock().unwrap().last_call = None;
+        state.0.inner.lock().unwrap().last_dictation = None;
         assert!(path.exists());
         drop(reader);
         assert!(!path.exists());

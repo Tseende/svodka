@@ -1,3 +1,4 @@
+mod drafts;
 use crate::export::Cue;
 use rusqlite::{
     params, params_from_iter,
@@ -87,6 +88,7 @@ impl Store {
         CREATE TABLE IF NOT EXISTS transcription_segments (analysis_id INTEGER NOT NULL REFERENCES analysis_history(id) ON DELETE CASCADE, idx INTEGER NOT NULL, start_ms INTEGER NOT NULL CHECK(start_ms >= 0), end_ms INTEGER NOT NULL CHECK(end_ms > start_ms), speaker TEXT, channel INTEGER, text TEXT NOT NULL, PRIMARY KEY (analysis_id, idx)) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS analysis_chat (id INTEGER PRIMARY KEY AUTOINCREMENT, analysis_id INTEGER NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, model_used TEXT, created_at TEXT NOT NULL, FOREIGN KEY(analysis_id) REFERENCES analysis_history(id) ON DELETE CASCADE);
         CREATE TABLE IF NOT EXISTS report_templates (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, prompt TEXT NOT NULL);")?;
+        drafts::schema(&conn)?;
         let existing = columns(&conn, "analysis_history")?;
         for name in &HISTORY[7..] {
             if !existing.contains(*name) {
@@ -353,6 +355,7 @@ impl Store {
         // FTS5 rows carry no foreign key, so the cascade cannot reach them.
         conn.execute("DELETE FROM transcript_search WHERE analysis_id=?", params![id])?;
         conn.commit()?;
+        self.drain_draft_cleanup()?;
         Ok(deleted)
     }
     pub fn list_templates(&self) -> rusqlite::Result<Vec<Value>> {
