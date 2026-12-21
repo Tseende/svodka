@@ -304,7 +304,7 @@ impl Store {
         segments: &[Cue],
     ) -> rusqlite::Result<i64> {
         let fields: Vec<&str> = HISTORY.iter().copied().filter(|c| *c != "title").collect();
-        let timestamp = now(&conn)?;
+        let timestamp = now(conn)?;
         let values: Vec<SqlValue> = fields
             .iter()
             .map(|c| match *c {
@@ -356,7 +356,7 @@ impl Store {
                 ])?;
             }
         }
-        index_segments(&conn, id, segments)?;
+        index_segments(conn, id, segments)?;
         Ok(id)
     }
     pub fn attach_report(&self, id: i64, data: &Value) -> rusqlite::Result<bool> {
@@ -522,6 +522,7 @@ impl Store {
         r.reverse();
         Ok(r)
     }
+    #[cfg(test)]
     pub fn save_chat_exchange(
         &self,
         id: i64,

@@ -70,6 +70,12 @@ impl IntoResponse for ApiError {
     }
 }
 
+#[cfg(test)]
+type TestTranscriber =
+    dyn Fn(&Path) -> Result<crate::asr::Transcription, String> + Send + Sync;
+#[cfg(test)]
+type TestReport = dyn Fn(&str, &providers::TextRoute) -> Result<String, String> + Send + Sync;
+
 #[derive(Clone)]
 struct AppState {
     store: Arc<Store>,
@@ -84,11 +90,9 @@ struct AppState {
     #[cfg(test)]
     test_audio_timeout: Option<std::time::Duration>,
     #[cfg(test)]
-    test_transcriber:
-        Option<Arc<dyn Fn(&Path) -> Result<crate::asr::Transcription, String> + Send + Sync>>,
+    test_transcriber: Option<Arc<TestTranscriber>>,
     #[cfg(test)]
-    test_report:
-        Option<Arc<dyn Fn(&str, &providers::TextRoute) -> Result<String, String> + Send + Sync>>,
+    test_report: Option<Arc<TestReport>>,
     native_speaker_slots: Arc<tokio::sync::Semaphore>,
     ffmpeg: PathBuf,
     client: reqwest::Client,
