@@ -12,13 +12,16 @@ function draftTitle(d) {
     }) : 'Сохранённая запись';
 }
 
-async function confirmTextDestination(purpose) {
-    const route = (await requestSettings()).analysis_route;
+// The same snapshot shown in the prompt is sent to the backend. A setting
+// change while the dialog is open must lead to rejection, never a new destination.
+async function confirmTextDestination(purpose, { routeKey = 'analysis_route', stillCurrent = () => true } = {}) {
+    const route = (await requestSettings())[routeKey];
+    if (!stillCurrent()) throw new Error('Встреча уже изменилась.');
     if (!route?.provider || !route.model || !route.revision) {
         throw new Error('В настройках выберите подключение и модель для текста.');
     }
     const label = [route.provider, route.upstream, route.model].filter(Boolean).join(' → ');
-    if (!window.confirm(purpose + '\nБудет отправлен текст расшифровки: ' + label + '. Продолжить?')) {
+    if (!window.confirm(purpose + '\nПолучатель: ' + label + '. Продолжить?')) {
         throw new Error('Отправка текста отменена.');
     }
     return route;
@@ -157,7 +160,7 @@ document.getElementById('clearDrafts')?.addEventListener('click', () => void del
 
 async function requestSavedReport(id, signal) {
     if (!analysisType.value) throw new Error('Выберите шаблон отчёта в настройках.');
-    const route = await confirmTextDestination('Создать отчёт по сохранённому тексту? Аудио не отправляется.');
+    const route = await confirmTextDestination('Отправить сохранённый текст расшифровки для создания отчёта? Аудио не отправляется.');
     const response = await fetch(API_BASE_URL + '/api/history/' + encodeURIComponent(id) + '/report', {
         method:'POST', headers:{'Content-Type':'application/json'}, signal,
         body: JSON.stringify({confirmed_text_route:route, analysis_type:analysisType.value, length_mode:lengthMode?.value || 'Medium'}),

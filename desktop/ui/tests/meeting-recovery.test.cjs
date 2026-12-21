@@ -14,6 +14,7 @@ class Node {
     append(...children){this.children.push(...children);}
     replaceChildren(...children){this.children=children;}
     addEventListener(name, fn){this.events[name]=fn;}
+    remove(){this.isConnected=false;}
     querySelectorAll(){return this.children.filter(n=>n.open);}
     all(){return [this,...this.children.flatMap(n=>n instanceof Node?n.all():[])];}
 }
@@ -157,4 +158,87 @@ test('new imported audio and native meetings pin fresh route snapshots; a declin
     assert.equal(submissions[2][1],'durable');
     assert.deepEqual(JSON.parse(submissions[2][0].get('cloud_audio_route')),settings.cloud_audio_route);
     assert.deepEqual(JSON.parse(submissions[2][0].get('confirmed_text_route')),route);
+});
+test('pasted text and text files require the actual configured destination; stale rejection is never retried',async()=>{
+    const {ctx,calls,prompts,settings}=harness({feedProgressStart:noop,feedProgressStep:noop,fetch:async(url,opts)=>{
+        calls.push([url,opts]);return Response.json({detail:'Подключение изменилось'},{status:409});
+    }});
+    vm.runInContext(fn('analyzeText'),ctx);
+    settings.analysis_route=null;
+    await assert.rejects(ctx.analyzeText('synthetic input'),/выберите подключение/);
+    assert.equal(prompts.length,0); assert.equal(calls.length,0);
+    settings.analysis_route=route;
+    ctx.window.confirm=t=>{prompts.push(t);settings.analysis_route={...route,revision:'different'};return true;};
+    await assert.rejects(ctx.analyzeText('',{text:async()=> 'synthetic file data'}),/изменилось/);
+    assert.equal(calls.length,1); assert.equal(calls[0][0],'/api/analyze_text');
+    assert.equal(calls[0][1].body.get('text'),'synthetic file data');
+    assert.deepEqual(JSON.parse(calls[0][1].body.get('confirmed_text_route')),route);
+    assert.match(prompts[0],/explicit-one.*model-one/);
+});
+function variantHarness() {
+    const h=harness();const feed=source('modules/feed');
+    vm.runInContext(feed.slice(feed.indexOf('async function requestReportVariant'),feed.indexOf('// ── Сценарии ──')),h.ctx);
+    return h;
+}
+test('cached variant opens without cloud settings or consent and never sends content',async()=>{
+    const {ctx,calls,prompts}=variantHarness();
+    ctx.requestSettings=()=>assert.fail('Cached view cannot require settings');
+    ctx.fetch=async (url,opts)=>{calls.push([url,opts]);return Response.json({cached:true,variant:{content:'cached-local'}});};
+    const result=await ctx.requestReportVariant(3,'summary');
+    assert.equal(result.variant.content,'cached-local');assert.equal(prompts.length,0);assert.equal(calls.length,1);
+    assert.deepEqual(Object.fromEntries(calls[0][1].body),{variant_type:'summary',cache_only:'true'});
+});
+test('variant cache miss and force require consent; no fallback or generation when the route is null/stale',async()=>{
+    const {ctx,calls,prompts,settings}=variantHarness();
+    ctx.fetch=async (url,opts)=>{
+        calls.push([url,opts]);
+        return opts.body.has('cache_only')
+            ? Response.json({code:'text_route_confirmation_required'},{status:409})
+            : Response.json({detail:'Подключение изменилось'},{status:409});
+    };
+    settings.analysis_route=null;
+    await assert.rejects(ctx.requestReportVariant(4,'deep_dive'),/выберите подключение/);
+    assert.equal(calls.length,1);assert.equal(prompts.length,0);
+    assert.ok(!calls[0][1].body.has('confirmed_text_route'));
+    settings.analysis_route=route;
+    ctx.window.confirm=t=>{prompts.push(t);settings.analysis_route={...route,revision:'different'};return true;};
+    await assert.rejects(ctx.requestReportVariant(4,'deep_dive'),/изменилось/);
+    assert.equal(calls.length,3); assert.ok(!calls[2][1].body.has('cache_only'));
+    assert.deepEqual(JSON.parse(calls[2][1].body.get('confirmed_text_route')),route);
+    assert.match(prompts[0],/глубокого разбора/);
+    await assert.rejects(ctx.requestReportVariant(4,'summary',{force:true}),/изменилось/);
+    assert.equal(calls.length,4);assert.equal(calls[3][1].body.get('force'),'true');
+    assert.equal(JSON.parse(calls[3][1].body.get('confirmed_text_route')).revision,'different');
+});
+function chatHarness() {
+    const input={value:'Test question',style:{},focus:noop,closest:()=>({})};
+    const h=harness({chatInput:input,chatSendBtn:{},chatSending:false,currentAnalysisId:4,currentAnalysis:'test report',
+        feedChipsEl:{},feedUser:()=>new Node('div'),animateChatEntrance:noop,showChatThinking:()=>new Node('div'),
+        shortModelName:m=>m,showChatReply:noop});
+    vm.runInContext(source('modules/chat'),h.ctx);
+    return {...h,input};
+}
+test('chat never uses the report route; missing or changed chat route keeps the typed draft and never silently re-sends',async()=>{
+    const {ctx,input,calls,prompts,settings,notes}=chatHarness();
+    const chatRoute={...route,provider:'deepseek',model:'chat-specific',upstream:null,revision:'chat-r1'};
+    ctx.fetch=async(url,opts)=>{calls.push([url,opts]);return Response.json({detail:'Маршрут изменился'},{status:409});};
+    settings.chat_route=null;
+    await ctx.sendChatMessage();
+    assert.equal(calls.length,0);assert.equal(prompts.length,0);assert.equal(input.value,'Test question');
+    settings.chat_route=chatRoute;
+    ctx.window.confirm=t=>{prompts.push(t); settings.chat_route={...chatRoute,revision:'new'};return true;};
+    await ctx.sendChatMessage();
+    assert.equal(calls.length,1); assert.equal(calls[0][0],'/api/analyses/4/chat');
+    assert.deepEqual(JSON.parse(calls[0][1].body),{message:'Test question',confirmed_text_route:chatRoute});
+    assert.match(prompts[0],/deepseek.*chat-specific/);
+    assert.equal(input.value,'Test question'); assert.match(notes.at(-1),/изменился/);
+});
+test('switching meetings before settings are read cancels the queued chat action without erasing new text',async()=>{
+    const {ctx,input,calls,prompts,settings}=chatHarness();
+    const gate=promise();ctx.requestSettings=()=>gate.result;
+    settings.chat_route=route;
+    const pending=ctx.sendChatMessage();
+    ctx.currentAnalysisId=5; ctx.feedChipsEl={}; input.value='Different meeting text';
+    gate.resolve(settings);await pending;
+    assert.equal(calls.length,0);assert.equal(prompts.length,0);assert.equal(input.value,'Different meeting text');
 });

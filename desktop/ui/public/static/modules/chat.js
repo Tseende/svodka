@@ -48,24 +48,31 @@ async function sendChatMessage() {
     const analysisId = currentAnalysisId;
     chatSending = true;
     updateChatVisibility();
-    if (chatInput) {
-        chatInput.value = '';
-        chatInput.style.height = 'auto';
-    }
-    const question = feedUser(text);
-    animateChatEntrance(question, true);
-    const wait = showChatThinking();
+    const chips = feedChipsEl;
+    const stillCurrent = () => analysisId === currentAnalysisId && chips === feedChipsEl;
+    let question, wait;
     try {
+        const route = await confirmTextDestination('Отправить вопрос и контекст встречи для ответа в чате?', {
+            routeKey: 'chat_route', stillCurrent,
+        });
+        if (!stillCurrent()) return;
+        if (chatInput) {
+            chatInput.value = '';
+            chatInput.style.height = 'auto';
+        }
+        question = feedUser(text);
+        animateChatEntrance(question, true);
+        wait = showChatThinking();
         const res = await fetch(`${API_BASE_URL}/api/analyses/${analysisId}/chat`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ message: text })
+            body: JSON.stringify({ message: text, confirmed_text_route: route })
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
             throw new Error(data.detail || `HTTP ${res.status}`);
         }
-        if (analysisId !== currentAnalysisId || !question.isConnected || !wait.isConnected) {
+        if (!stillCurrent() || !question.isConnected || !wait.isConnected) {
             wait.remove();
             return;
         }
@@ -76,9 +83,9 @@ async function sendChatMessage() {
             copyText: data.reply || '',
         }, { pending: wait });
     } catch (e) {
-        wait.remove();
-        if (analysisId === currentAnalysisId && question.isConnected) {
-            question.remove();
+        wait?.remove();
+        if (stillCurrent()) {
+            question?.remove();
             if (chatInput && !chatInput.value) chatInput.value = text;
             feedNote(e.message || 'Ошибка отправки', 'error');
         }

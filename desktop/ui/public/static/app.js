@@ -383,6 +383,10 @@ async function analyzeText(text, file = null, signal) {
     formData.append('analysis_type', analysisType.value);
     formData.append('length_mode', lengthMode?.value || 'Medium');
     
+    const route = await confirmTextDestination('Отправить текст встречи для создания отчёта?');
+    if (signal?.aborted) throw signal.reason;
+    formData.append('confirmed_text_route', JSON.stringify(route));
+
     feedProgressStep('report');
     const response = await fetch(`${API_BASE_URL}/api/analyze_text`, {
         method: 'POST',
@@ -435,7 +439,7 @@ async function analyzeAudio(transcribeOnly, { recording, file }) {
     formData.append('cleanup_transcript', String(cleanup));
     if (transcriptionMode === CLOUD_TRANSCRIPTION_MODE) await authorizeCloudAudio(formData);
     if (!transcribeOnly || cleanup) {
-        const purpose = !transcribeOnly && cleanup ? 'Правка текста и создание отчёта.' : !transcribeOnly ? 'Создание отчёта.' : 'Облачная правка текста.';
+        const purpose = !transcribeOnly && cleanup ? 'Отправить текст расшифровки для правки и создания отчёта?' : !transcribeOnly ? 'Отправить текст расшифровки для создания отчёта?' : 'Отправить текст расшифровки для облачной правки?';
         formData.append('confirmed_text_route', JSON.stringify(await confirmTextDestination(purpose)));
     }
     feedProgressStep('prepare', 'Передаём запись локальному сервису');

@@ -623,10 +623,10 @@ function buildStatsNode(stats) {
     return wrap;
 }
 
-async function feedOpenVariant(kind) {
+async function feedOpenVariant(kind, { force = false } = {}) {
     const meta = FEED_VARIANTS[kind];
     const existing = feedVariantEls[kind];
-    if (existing && existing.isConnected) {
+    if (!force && existing && existing.isConnected) {
         feedFlash(existing);
         return;
     }
@@ -651,16 +651,14 @@ async function feedOpenVariant(kind) {
     feedMarkChip(kind, true);
     const wait = feedThinking(kind === 'summary' ? 'Готовлю сводку…' : 'Готовлю глубокий разбор…');
     try {
-        const url = `${API_BASE_URL}/api/analyses/${analysisId}/variants`;
-        const options = { method: 'POST', body: new FormData(), signal: requestTimeoutSignal(480_000) };
-        options.body.append('variant_type', kind);
-        const response = await fetch(url, options);
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+        const stillCurrent = () => chips === feedChipsEl && analysisId === currentAnalysisId;
+        const data = await requestReportVariant(analysisId, kind, { force, stillCurrent });
+        if (!data) return;
         const content = data.variant?.content;
         if (!content) throw new Error('модель вернула пустой результат');
         if (chips !== feedChipsEl || analysisId !== currentAnalysisId) return;
         wait.remove();
+        if (force) existing?.remove();
         feedVariantEls[kind] = feedBot({
             label: meta.label,
             model: shortModelName(data.variant?.model_used),
@@ -681,6 +679,37 @@ async function feedOpenVariant(kind) {
             feedMarkChip(kind, false);
         }
     }
+}
+
+// An unconfirmed request can only read the local cache. A miss does not
+// authorize the provider; the user must confirm the currently displayed route.
+async function requestReportVariant(analysisId, kind, { force = false, stillCurrent = () => true } = {}) {
+    const url = `${API_BASE_URL}/api/analyses/${encodeURIComponent(analysisId)}/variants`;
+    const request = async ({ route, cacheOnly }) => {
+        const body = new FormData();
+        body.set('variant_type', kind);
+        if (force) body.set('force', 'true');
+        if (cacheOnly) body.set('cache_only', 'true');
+        if (route) body.set('confirmed_text_route', JSON.stringify(route));
+        const response = await fetch(url, { method: 'POST', body, signal: requestTimeoutSignal(480_000) });
+        return { response, data: await response.json().catch(() => ({})) };
+    };
+    if (!force) {
+        const { response, data } = await request({ cacheOnly: true });
+        if (!stillCurrent()) return null;
+        if (response.ok && data.cached === true) return data;
+        if (response.status !== 409 || data.code !== 'text_route_confirmation_required') {
+            throw new Error(data.detail || 'Не удалось прочитать сохранённый результат.');
+        }
+    }
+    const route = await confirmTextDestination(
+        kind === 'summary' ? 'Отправить содержимое встречи для создания сводки?' : 'Отправить содержимое встречи для глубокого разбора?',
+        { stillCurrent },
+    );
+    if (!stillCurrent()) return null;
+    const { response, data } = await request({ route });
+    if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+    return data;
 }
 
 // ── Сценарии ─────────────────────────────────────────────────────────────────
