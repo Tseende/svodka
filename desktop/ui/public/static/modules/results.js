@@ -115,6 +115,11 @@ let historyQuery = '';
 let historyOffset = 0;
 let historyLoadToken = 0;
 let historyDetailToken = 0;
+let oldestFirst = false;
+document.addEventListener('history-order', event => {
+    oldestFirst = event.detail.oldest;
+    void loadHistory();
+});
 let historyDetailRequestId = null;
 
 async function loadHistory({ append = false } = {}) {
@@ -127,6 +132,7 @@ async function loadHistory({ append = false } = {}) {
     more.disabled = true;
     const offset = append ? historyOffset : 0;
     const params = new URLSearchParams({ limit: String(HISTORY_LIMIT), offset: String(offset) });
+    if (oldestFirst) params.set('oldest', 'true');
     if (historyQuery) {
         params.set('q', historyQuery);
         if (!append) void loadTranscriptHits(historyQuery);
@@ -271,6 +277,8 @@ async function openTranscriptHit(hit) {
     if (!feedVariantEls.transcription?.isConnected) {
         feedShowTranscription(feedHasTranscription ? undefined : 'Текст встречи');
     }
+    resultTab('transcript').hidden = false;
+    selectResultView('transcript');
     const text = feedVariantEls.transcription?.querySelector('.transcription-text');
     if (!text) return;
     if (segments?.length) feedShowTimedTranscript(text, segments);
@@ -359,7 +367,14 @@ function renderHistory(history, { append = false } = {}) {
         return;
     }
 
-    history.forEach(item => historyList.appendChild(buildHistoryRow(item)));
+    let group = historyList.lastElementChild?.dataset.group;
+    for (const item of history) {
+        const label = HistoryUtils.groupLabel(item.timestamp);
+        if (group !== label) historyList.appendChild(historyElement('h3', 'history-day', label));
+        const row = buildHistoryRow(item);
+        row.dataset.group = group = label;
+        historyList.appendChild(row);
+    }
     historyOffset += history.length;
     more.hidden = history.length < HISTORY_LIMIT;
     syncRecentSelection();

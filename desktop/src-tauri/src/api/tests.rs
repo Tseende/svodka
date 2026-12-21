@@ -419,7 +419,7 @@ fn managed_call_checkpoint_failure_restart_and_text_only_report_retry() {
         let dbcheck = db.clone();
         app.test_report = Some(Arc::new(move |text, _route| {
             n.fetch_add(1, Ordering::SeqCst);
-            let row = &dbcheck.get_history(2, 0, None).unwrap()[0];
+            let row = &dbcheck.get_history(2, 0, None, false).unwrap()[0];
             assert_eq!(row["report_status"], "pending");
             assert_eq!(
                 dbcheck
@@ -517,7 +517,7 @@ fn managed_call_checkpoint_failure_restart_and_text_only_report_retry() {
             db.get_analysis(history).unwrap().unwrap()["capture_partial"],
             1
         );
-        assert_eq!(db.get_history(2, 0, None).unwrap()[0]["capture_partial"], 1);
+        assert_eq!(db.get_history(2, 0, None, false).unwrap()[0]["capture_partial"], 1);
 
         assert_eq!(
             db.get_analysis(history).unwrap().unwrap()["transcription"],
@@ -592,7 +592,7 @@ fn managed_call_checkpoint_failure_restart_and_text_only_report_retry() {
         assert_eq!(row["analysis_result"], "Новый отчёт");
         assert_eq!(row["transcription"], "синтетический созвон");
         assert_eq!(db.get_segments(history).unwrap().len(), 1);
-        assert_eq!(db.get_history(20, 0, None).unwrap().len(), 2);
+        assert_eq!(db.get_history(20, 0, None, false).unwrap().len(), 2);
         let duplicate = client
             .post(&endpoint)
             .bearer_auth("offline-test")
@@ -741,7 +741,7 @@ fn http_draft_timeout_fences_late_worker_and_rejects_duplicate_and_stale_cloud()
         let (status, result) = poll(retry["job_id"].as_str().unwrap().into()).await;
         assert_eq!(status, 200, "{result}");
         assert_eq!(result["transcription"], "синтетический ответ 1");
-        assert_eq!(store.get_history(20, 0, None).unwrap().len(), 1);
+        assert_eq!(store.get_history(20, 0, None, false).unwrap().len(), 1);
         assert_eq!(attempts.load(Ordering::SeqCst), 2);
     })
 }
@@ -813,12 +813,12 @@ fn closing_legacy_http_upload_does_not_cancel_its_saved_text() {
         let _ = incoming.await;
         gate.store(true, Ordering::Release);
         for _ in 0..200 {
-            if !store.get_history(2, 0, None).unwrap().is_empty() {
+            if !store.get_history(2, 0, None, false).unwrap().is_empty() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        let history = store.get_history(2, 0, None).unwrap();
+        let history = store.get_history(2, 0, None, false).unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0]["report_status"], "not_requested");
         assert_eq!(

@@ -470,8 +470,71 @@ function initSettingsWorkspace() {
     const categories = [...view.querySelectorAll('[data-settings-panel]')];
     const panels = [...view.querySelectorAll('.settings-panel')];
 
+    const search = document.getElementById('settingsSearch');
+    const matches = document.getElementById('settingsMatches');
+    const topics = [
+        ['capture', 'Папка для записей', 'путь аудио сохранение', 'chooseRecordingFolder'],
+        ['capture', 'Диктовка и сочетание клавиш', 'горячие клавиши шорткат', 'nativeShortcutLabel'],
+        ['capture', 'Вставка в активное поле', 'буфер обмена', 'nativeAutoPaste'],
+        ['transcription', 'Распознавание речи', 'расшифровка локально облако GigaAM Whisper', 'transcriptionModeTitle'],
+        ['connection', 'Подключение провайдера', 'API ключ OpenRouter DeepSeek облачные модели', 'providerKeyLabel'],
+        ['connection', 'Модели отчётов и чата', 'отчеты ИИ', 'providerModelsTitle'],
+        ['connection', 'Облачная правка текста', 'исправлять расшифровку', 'providerCleanup'],
+        ['reports', 'Шаблоны отчётов', 'редактор анализ', 'settings-reports-title'],
+        ['reports', 'Настройки анализа', 'длина объём', 'reportDefaultsTitle'],
+        ['general', 'Тема оформления', 'светлая тёмная системная', 'settings-theme-title'],
+    ];
+    const normalize = value => value.toLowerCase().replaceAll('ё', 'е');
+    function clearSearch() {
+        search.value = '';
+        matches.hidden = true;
+        matches.replaceChildren();
+    }
+    search.addEventListener('input', () => {
+        matches.replaceChildren();
+        const query = normalize(search.value.trim());
+        matches.hidden = !query;
+        if (!query) return;
+        for (const [section, title, aliases, targetId] of topics) {
+            const category = categories.find(item => item.dataset.settingsPanel === 'settings-' + section);
+            const words = normalize([title, aliases, category.textContent].join(' '));
+            if (!query.split(/\s+/).every(term => words.includes(term))) continue;
+            const button = document.createElement('button');
+            button.className = 'nav-item';
+            button.type = 'button';
+            button.textContent = title;
+            button.onclick = () => {
+                category.click();
+                if (section === 'connection') {
+                    const provider = query.includes('deepseek') ? 'deepseek'
+                        : query.includes('openrouter') ? 'openrouter'
+                        : activeTextProvider(connectionSettings);
+                    if (provider) selectKeyProvider(provider);
+                }
+                const target = document.getElementById(targetId);
+                if (target?.getClientRects().length) {
+                    target.scrollIntoView({ block: 'center' });
+                    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+                        (target.closest('.settings-row, .settings-field') || target).animate(
+                            [{ backgroundColor: 'var(--accent-soft)' }, { backgroundColor: 'transparent' }],
+                            { duration: 1200 },
+                        );
+                    }
+                }
+            };
+            matches.append(button);
+        }
+        if (!matches.childElementCount) matches.textContent = 'Ничего не найдено';
+    });
+    search.addEventListener('keydown', event => {
+        if (event.isComposing) return;
+        if (event.key === 'Escape') clearSearch();
+        if (event.key === 'Enter') matches.querySelector('button')?.click();
+    });
+
     for (const category of categories) {
         category.addEventListener('click', () => {
+            clearSearch();
             const id = category.dataset.settingsPanel;
             for (const panel of panels) panel.hidden = panel.id !== id;
             for (const item of categories) {

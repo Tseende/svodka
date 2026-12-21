@@ -10,7 +10,7 @@ function fn(name) {
     return app.slice(start,app.indexOf('\n}',start)+2);
 }
 class Node {
-    constructor(tag, cls, text = '') { Object.assign(this,{tag,cls,textContent:text, children:[], dataset:{}, events:{},isConnected:true, disabled:false, hidden:false}); }
+    constructor(tag, cls, text = '') { Object.assign(this,{tag,cls,textContent:text, children:[], dataset:{}, classList:new Set(), events:{},isConnected:true, disabled:false, hidden:false}); }
     append(...children){this.children.push(...children);}
     replaceChildren(...children){this.children=children;}
     addEventListener(name, fn){this.events[name]=fn;}
@@ -213,7 +213,7 @@ test('variant cache miss and force require consent; no fallback or generation wh
 function chatHarness() {
     const input={value:'Test question',style:{},focus:noop,closest:()=>({})};
     const h=harness({chatInput:input,chatSendBtn:{},chatSending:false,currentAnalysisId:4,currentAnalysis:'test report',
-        feedChipsEl:{},feedUser:()=>new Node('div'),animateChatEntrance:noop,showChatThinking:()=>new Node('div'),
+        feedChipsEl:{},resultTab:()=>({}),selectResultView:noop,feedUser:()=>new Node('div'),animateChatEntrance:noop,showChatThinking:()=>new Node('div'),
         shortModelName:m=>m,showChatReply:noop});
     vm.runInContext(source('modules/chat'),h.ctx);
     return {...h,input};
@@ -260,4 +260,62 @@ test('a capture stopped before any ASR job recovers stereo layout and participan
     assert.equal(fields.participant_count,'6');assert.equal(fields.speaker_layout,'rm_left_employee_right');
     assert.equal(fields.file,undefined);
     assert.ok(!calls.some(([url])=>url.endsWith('/recording/call-a')));
+});
+
+test('studio transcript recovery presents the saved report controls; refresh and retry use the same history entry', async () => {
+    const {ctx,notes}=harness();
+    const tabs = Object.fromEntries(['transcript','report','chat'].map(k => [k,{hidden:false}]));
+    const actions=[]; const selected=[]; const opened=[]; const requests=[]; const reports=[];
+    Object.assign(ctx,{
+        resultTabs:{hidden:true}, resultTab:key=>tabs[key], selectResultView:v=>selected.push(v),
+        feedEl:{}, currentAnalysisTitle:'Test', feedTranscriptionMeta:'', buildTranscriptionMeta:()=>({text:''}),
+        feedShowTranscription:()=>new Node('div'),feedNode:(...args)=>new Node(...args), feedAppend:n=>actions.push(n),
+        updateChatVisibility:noop,loadAnalysisDetail:(id,force)=>opened.push([id,force]),
+        requestSavedReport:async id=>{requests.push(id);return {status:'success',analysis:'ОК'};},
+        displayResults:(data,blob,{saved})=>reports.push([data.transcription,saved.id]),
+    });
+    const feed=source('modules/feed');
+    vm.runInContext(feed.slice(feed.indexOf('function selectStandaloneTranscriptView()'),feed.indexOf('function feedReset()'))
+        + '\n' + fn('renderStandaloneTranscript'),ctx);
+    const pending=ctx.renderStandaloneTranscript({transcription:'Test',report_status:'pending'},{historyId:19});
+    assert.equal(pending.action.disabled,true);
+    actions.find(x=>x.textContent==='Обновить статус').events.click();
+    assert.deepEqual(opened, [[19,true]]);
+    const failed=ctx.renderStandaloneTranscript({transcription:'Test',metadata:{report_status:'failed'}},{historyId:19});
+    assert.match(notes.at(-1),/Текст расшифровки сохранён/);
+    assert.equal(failed.action.textContent,'Повторить отчёт');
+    assert.match(failed.action.cls,/\btranscript-action\b/);
+    await failed.action.events.click();
+    assert.deepEqual(requests,[19]); assert.deepEqual(reports,[['Test',19]]);
+    assert.equal(ctx.resultTabs.hidden,false);
+    assert.deepEqual(selected,['transcript','transcript']);
+    assert.equal(tabs.report.hidden,true); assert.equal(tabs.chat.hidden,true);
+});
+
+test('studio player receives exactly the original upload on resume, not the next meeting with the same filename',async()=>{
+    const playback=[];
+    const {ctx}=harness({
+        loadRecoveryDrafts:noop,displayResults:noop,meetingPlayer:{attach:blob=>playback.push(blob)},
+        feedStart(){playback.push(null);},
+    });
+    const original={name:'meeting.wav',contents:'original'};
+    const different={name:'meeting.wav',contents:'other'};
+    const gate=promise();
+    let interrupted=false;
+    ctx.analyzeAudio=async()=> 'job-original';
+    ctx.pollAudioJob=async()=>{
+        if(!interrupted){interrupted=true;throw new Error('test local disconnect');}
+        await gate.result;
+        return {status:'success',analysis:'OK',history_id:10};
+    };
+    await ctx.runAnalysis({source:{label:'meeting.wav'},uploadedFile:original});
+    assert.equal(ctx.pendingAudioJob.uploadedFile,original);
+    ctx.selectedUploadFile=different;
+    const second=ctx.runAnalysis(ctx.pendingAudioJob);
+    gate.resolve();
+    await second;
+    assert.deepEqual(playback,[null,null,original]);
+    await ctx.runAnalysis({source:{label:'new draft'},draftId:'draft-a',retryFields:ctx.draftRequest(localDraft,false),
+        id:'other'});
+    assert.deepEqual(playback,[null,null,original,null]);
 });

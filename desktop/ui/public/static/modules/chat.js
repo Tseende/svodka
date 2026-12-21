@@ -2,10 +2,10 @@
 function renderChatMessages(messages) {
     (messages || []).forEach((m) => {
         if (m.role === 'user') {
-            feedUser(m.content);
+            feedUser(m.content).classList.add('chat-question');
         } else {
             showChatReply({
-                label: 'Ответ',
+                label: 'svodka',
                 model: shortModelName(m.model_used),
                 markdown: m.content,
                 copyText: m.content,
@@ -26,6 +26,7 @@ function updateChatVisibility() {
         chatInput.closest('.feed-input').hidden = !ready;
         chatInput.disabled = !ready || chatSending;
     }
+    resultTab('chat').hidden = !ready;
     if (chatSendBtn) chatSendBtn.disabled = !ready || chatSending;
 }
 
@@ -60,7 +61,9 @@ async function sendChatMessage() {
             chatInput.value = '';
             chatInput.style.height = 'auto';
         }
+        selectResultView('chat');
         question = feedUser(text);
+        question.classList.add('chat-question');
         animateChatEntrance(question, true);
         wait = showChatThinking();
         const res = await fetch(`${API_BASE_URL}/api/analyses/${analysisId}/chat`, {
@@ -77,7 +80,7 @@ async function sendChatMessage() {
             return;
         }
         showChatReply({
-            label: 'Ответ',
+            label: 'svodka',
             model: shortModelName(data.model_used),
             markdown: data.reply || '',
             copyText: data.reply || '',

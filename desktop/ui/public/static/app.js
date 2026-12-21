@@ -145,6 +145,11 @@ if (chatInput) {
 function bindDesktopActions() {
     const actions = [
         ['callRecordBtn', () => void toggleCallRecording()],
+        ['importMeeting', () => {
+            if (!canSwitchTranscript()) return;
+            if (workspace.classList.contains('has-results')) startNewTranscript();
+            if (!workspace.classList.contains('has-results') && setInputMode('upload') !== false) audioInput.click();
+        }],
         ['analyzeBtn', () => void startAnalysis()],
         ['transcribeOnlyBtn', () => void startAnalysis(true)],
         ['stopWaitingBtn', () => analysisWaitController?.abort(new Error('Ожидание остановлено.'))],
@@ -156,6 +161,7 @@ function bindDesktopActions() {
             clearAll();
         }],
         ['newTranscript', () => startNewTranscript()],
+        ['toggleTheme', () => setThemePreference(resolveTheme(getPreferredTheme()) === 'light' ? 'dark' : 'light')],
         ['openSettings', () => void openSettingsWindow()],
     ];
     for (const [id, handler] of actions) {
@@ -301,7 +307,7 @@ async function runAnalysis({ id, source, transcribeOnly, recording, uploadedFile
                 if (retryFields?.get('transcription_mode') === CLOUD_TRANSCRIPTION_MODE) await authorizeCloudAudio(retryFields);
                 id = retryFields ? await submitAudioJob(retryFields, draftId)
                     : await analyzeAudio(transcribeOnly, { recording, file: uploadedFile });
-                pendingAudioJob = { id, source, transcribeOnly, recording, draftId };
+                pendingAudioJob = { id, source, transcribeOnly, recording, uploadedFile, draftId };
                 if (draftId) void loadRecoveryDrafts();
             }
             wait = startAnalysisWait(3_600_000);
@@ -312,6 +318,10 @@ async function runAnalysis({ id, source, transcribeOnly, recording, uploadedFile
         }
         
         if (result && ['success', 'transcribed'].includes(result.status)) {
+
+            // Audio playback is session-local. A recovered history checkpoint
+            // never adopts a blob from another meeting.
+            if (recording || (uploadedFile && !textAnalysis)) meetingPlayer.attach(recording || uploadedFile);
             if (result.history_id) {
                 consumeRecordedAudio(recording);
                 // A successful checkpoint owns the result. A repeated click must use the
@@ -577,11 +587,12 @@ function renderStandaloneTranscript(result, { recording, historyId } = {}) {
     feedExportSource = historyId ? { kind: 'history', id: historyId } : currentTranscriptExportSource(result);
     feedSubtitleTiming = result.subtitleTiming || (result.segments?.length ? 'exact' : 'unavailable');
     const message = feedShowTranscription();
+    selectStandaloneTranscriptView();
     updateChatVisibility();
 
     let statsAction;
     if (result.stats?.available || (historyId && feedSubtitleTiming === 'exact')) {
-        statsAction = feedNode('button', 'btn btn-quiet btn-small', 'Разговор');
+        statsAction = feedNode('button', 'btn btn-quiet btn-small transcript-action', 'Разговор');
         statsAction.type = 'button';
         statsAction.addEventListener('click', () => {
             statsAction.remove();
@@ -600,10 +611,10 @@ function renderStandaloneTranscript(result, { recording, historyId } = {}) {
             (reason || result.metadata?.report_error_message || 'Проверьте настройки подключения и повторите запрос.'), 'error');
     }
     const pending = reportStatus === 'pending';
-    const action = feedNode('button', 'btn btn-primary btn-small', pending ? 'Отчёт формируется' : reportStatus === 'failed' ? 'Повторить отчёт' : 'Создать отчёт');
+    const action = feedNode('button', 'btn btn-primary btn-small transcript-action', pending ? 'Отчёт формируется' : reportStatus === 'failed' ? 'Повторить отчёт' : 'Создать отчёт');
     action.disabled = pending;
     if (pending && historyId) {
-        const refresh = feedNode('button', 'btn btn-quiet btn-small', 'Обновить статус');
+        const refresh = feedNode('button', 'btn btn-quiet btn-small transcript-action', 'Обновить статус');
         refresh.type = 'button';
         refresh.addEventListener('click', () => void loadAnalysisDetail(historyId, true));
         feedAppend(refresh, { reveal: false });
@@ -614,6 +625,7 @@ function renderStandaloneTranscript(result, { recording, historyId } = {}) {
         const wait = startAnalysisWait(480_000);
         analysisInProgress = true;
         action.disabled = true;
+        action.textContent = 'Формируем отчёт…';
         updatePrimaryActionState();
         try {
             const transcriptId = historyId || currentAnalysisId;
@@ -646,7 +658,7 @@ function renderStandaloneTranscript(result, { recording, historyId } = {}) {
                 action.textContent = 'Повторить отчёт';
                 action.disabled = false;
                 if (historyId && !action.parentElement?.querySelector('[data-refresh-saved]')) {
-                    const refresh = feedNode('button', 'btn btn-quiet btn-small', 'Обновить статус');
+                    const refresh = feedNode('button', 'btn btn-quiet btn-small transcript-action', 'Обновить статус');
                     refresh.type = 'button'; refresh.dataset.refreshSaved = 'true';
                     refresh.addEventListener('click', () => void loadAnalysisDetail(historyId, true));
                     feedAppend(refresh, { reveal: false });

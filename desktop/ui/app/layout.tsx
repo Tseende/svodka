@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import '../public/static/style.css';
+import '../public/static/studio.css';
 export const metadata = { title: 'svodka' };
 
 const initialAppearance = `(() => {

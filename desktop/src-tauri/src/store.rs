@@ -257,8 +257,10 @@ impl Store {
         limit: i64,
         offset: i64,
         query: Option<&str>,
+        oldest: bool,
     ) -> rusqlite::Result<Vec<Value>> {
         let conn = self.connect()?;
+        let order = if oldest { "ASC" } else { "DESC" };
         let needle = query.unwrap_or("").trim().to_lowercase();
         let (filter, needle) = if needle.is_empty() {
             ("?1 = ''", needle)
@@ -274,7 +276,7 @@ impl Store {
                 needle,
             )
         };
-        rows(&conn, &format!("SELECT id,timestamp,analysis_type,analysis_type_label,length_mode,title,substr(coalesce(nullif(analysis_result,''),transcription),1,200) AS preview,analysis_result='' AS transcription_only,model_used,original_filename,transcription_requested_mode,transcription_partial,transcription_used_mode,transcription_engine,transcription_elapsed_seconds,transcription_cost_usd,transcription_fallback_reason,analysis_model_requested,analysis_model_used,analysis_model_fallback_reason,speaker_attribution,diarization_status,diarization_failure_reason,diarization_model,diarization_speakers,diarization_elapsed_seconds,diarization_backend,gigaam_backend,transcription_models_used,report_word_count,report_was_compressed,report_was_truncated,report_status,report_error_code,report_error_message,report_route,cleanup_route,capture_partial FROM analysis_history WHERE {filter} ORDER BY id DESC LIMIT ?2 OFFSET ?3"), params![needle,limit,offset])
+        rows(&conn, &format!("SELECT id,timestamp,analysis_type,analysis_type_label,length_mode,title,substr(coalesce(nullif(analysis_result,''),transcription),1,200) AS preview,analysis_result='' AS transcription_only,model_used,original_filename,transcription_requested_mode,transcription_partial,transcription_used_mode,transcription_engine,transcription_elapsed_seconds,transcription_cost_usd,transcription_fallback_reason,analysis_model_requested,analysis_model_used,analysis_model_fallback_reason,speaker_attribution,diarization_status,diarization_failure_reason,diarization_model,diarization_speakers,diarization_elapsed_seconds,diarization_backend,gigaam_backend,transcription_models_used,report_word_count,report_was_compressed,report_was_truncated,report_status,report_error_code,report_error_message,report_route,cleanup_route,capture_partial FROM analysis_history WHERE {filter} ORDER BY id {order} LIMIT ?2 OFFSET ?3"), params![needle,limit,offset])
     }
     pub fn get_analysis(&self, id: i64) -> rusqlite::Result<Option<Value>> {
         one(
@@ -822,10 +824,10 @@ mod tests {
                 .as_deref(),
             Some("Встреча с Ивановым")
         );
-        assert_eq!(store.get_history(50, 0, Some("ИВАНОВ")).unwrap().len(), 1);
+        assert_eq!(store.get_history(50, 0, Some("ИВАНОВ"), false).unwrap().len(), 1);
         assert_eq!(
             store
-                .get_history(50, 0, Some("ИТОГИ ВСТРЕЧИ"))
+                .get_history(50, 0, Some("ИТОГИ ВСТРЕЧИ"), false)
                 .unwrap()
                 .len(),
             1
@@ -863,7 +865,7 @@ mod tests {
                 &[],
             )
             .unwrap();
-        let find = |q| store.get_history(20, 0, Some(q)).unwrap();
+        let find = |q| store.get_history(20, 0, Some(q), false).unwrap();
         assert_eq!(find("ВОДКИ")[0]["id"], id);
         assert_eq!(find("\"ПРОБУ\"").len(), 1);
         assert_eq!(find("ав").len(), 0);
@@ -918,6 +920,13 @@ mod tests {
                 "original_filename":"legacy.wav"
             }))
             .unwrap();
+
+        // Sorting is applied before pagination, including for filtered history.
+        for query in [None, Some("Отчёт")] {
+            assert_eq!(store.get_history(1, 0, query, false).unwrap()[0]["id"], legacy);
+            assert_eq!(store.get_history(1, 0, query, true).unwrap()[0]["id"], id);
+            assert_eq!(store.get_history(1, 1, query, true).unwrap()[0]["id"], legacy);
+        }
 
         // A word that only exists in a segment, never in the report or the title.
         let hits = store.search_transcripts("релиз", 50, 0).unwrap();

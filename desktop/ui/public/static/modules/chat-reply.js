@@ -44,9 +44,49 @@ function showChatThinking(text = 'Думаю…') {
     return message;
 }
 
+// Link only explicit timestamps that exist in the source, without modifying
+// the provider text used for copy/export or turning arbitrary numbers into links.
+function linkTranscriptTimes(content) {
+    if (!feedHasTranscription || !currentTranscription) return;
+    const valid = new Set(Array.from(currentTranscription.matchAll(/^\[(\d{2,}:[0-5]\d:[0-5]\d)\]/gm), m => m[1]));
+    if (!valid.size) return;
+    const walker = document.createTreeWalker(content.querySelector('.analysis-text'), NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    while (walker.nextNode()) {
+        if (!walker.currentNode.parentElement.closest('a,code,pre,button')) nodes.push(walker.currentNode);
+    }
+    for (const node of nodes) {
+        const text = node.data;
+        let offset = 0;
+        const fragment = document.createDocumentFragment();
+        for (const match of text.matchAll(/\b(?:\d{2,}:)?[0-5]\d:[0-5]\d\b/g)) {
+            const stamp = match[0].length === 5 ? '00:' + match[0] : match[0];
+            if (!valid.has(stamp)) continue;
+            const button = feedNode('button', 'turn-link', match[0]);
+            button.type = 'button';
+            button.title = 'Перейти к реплике';
+            button.onclick = () => {
+                selectResultView('transcript');
+                const wrap = feedVariantEls.transcription.querySelector('.transcription-wrap');
+                if (wrap.querySelector('[data-timed="true"]')) wrap.querySelector('.transcription-view-toggle')?.click();
+                const target = wrap.querySelector(`[data-timestamp="${stamp}"]`);
+                if (!target) return;
+                wrap.querySelector('.transcription-text').classList.remove('is-collapsed');
+                target.scrollIntoView({ block: 'center', behavior: chatReducedMotion.matches ? 'instant' : 'smooth' });
+                target.classList.add('is-hit');
+                setTimeout(() => target.classList.remove('is-hit'), 1800);
+            };
+            fragment.append(text.slice(offset, match.index), button);
+            offset = match.index + match[0].length;
+        }
+        if (offset) node.replaceWith(fragment, text.slice(offset));
+    }
+}
+
 function showChatReply(options, { pending, fullWidth = false, animate = false } = {}) {
     const content = buildFeedBot(options);
     content.classList.add('chat-reply-content');
+    if (!fullWidth) linkTranscriptTimes(content);
     const reveal = !chatReducedMotion.matches && Boolean(options.markdown?.trim());
     if (!pending && animate && reveal) pending = showChatThinking(options.label);
     if (!pending) {

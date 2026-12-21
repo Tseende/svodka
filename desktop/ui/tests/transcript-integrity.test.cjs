@@ -112,7 +112,7 @@ test('an untimed hit restores full text after a timed search', async () => {
     } }),
   };
   const ctx = workspace({
-    transcriptNavigationToken: 0, currentTranscription: 'Первый пропуск второй',
+    transcriptNavigationToken: 0, resultTab: () => ({}), selectResultView: noop, currentTranscription: 'Первый пропуск второй',
     feedVariantEls: { transcription: { isConnected: true, querySelector: () => text } },
     requestAnimationFrame: noop,
   });

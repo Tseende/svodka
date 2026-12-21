@@ -168,7 +168,7 @@ mod tests {
             s.search_transcripts("нежелательный", 10, 0).unwrap().len(),
             0
         );
-        assert_eq!(s.get_history(10, 0, None).unwrap().len(), 1);
+        assert_eq!(s.get_history(10, 0, None, false).unwrap().len(), 1);
         let latest = s
             .checkpoint_transcript(
                 &row("принятый полный", false),
