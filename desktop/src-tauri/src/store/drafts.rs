@@ -149,13 +149,14 @@ impl Store {
             .parent()
             .ok_or_else(|| invalid("No application data directory"))?
             .join("recordings");
-        let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
-        {
+        let created = {
             use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        match builder.create(&dir) {
+            fs::DirBuilder::new().mode(0o700).create(&dir)
+        };
+        #[cfg(not(unix))]
+        let created = fs::create_dir(&dir);
+        match created {
             Ok(()) => {
                 if let Some(parent) = dir.parent() {
                     sync_dir(parent)?
@@ -945,6 +946,7 @@ mod tests {
         fs::write(&orphan, b"wav").unwrap();
         let part = dir.join(format!(".{}.abc123.wav.part", Uuid::new_v4()));
         fs::write(&part, b"partial").unwrap();
+        #[cfg(unix)]
         let symlink = dir.join(format!("{}.wav", Uuid::new_v4()));
         #[cfg(unix)]
         std::os::unix::fs::symlink(&foreign, &symlink).unwrap();
