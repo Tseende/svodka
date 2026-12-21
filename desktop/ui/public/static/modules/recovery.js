@@ -48,8 +48,9 @@ function draftRequest(d, cloud) {
     // Keep only local channel hints. Routing/model/report/consent are never restored from intent.
     const intent = d.intent || {};
     if (['mixed', 'rm_left_employee_right'].includes(intent.speaker_layout)) fields.set('speaker_layout', intent.speaker_layout);
-    if (Number.isInteger(Number(intent.participant_count)) && Number(intent.participant_count) > 0) {
-        fields.set('participant_count', String(intent.participant_count));
+    const participants = Number(intent.participant_count);
+    if (Number.isInteger(participants) && participants > 0 && participants <= 100) {
+        fields.set('participant_count', String(participants));
     }
     return fields;
 }
@@ -83,6 +84,7 @@ function renderRecoveryDrafts(revealId) {
         card.append(historyElement('span', 'draft-info', 'Длительность: ' + Math.floor(seconds/60) + ':' + String(seconds%60).padStart(2,'0')));
         if (d.last_error_message) card.append(historyElement('span', 'draft-info', d.last_error_message));
         if (d.capture_partial) card.append(historyElement('span', 'draft-info', 'Записана только часть разговора.'));
+        if (d.system_audio_present === false) card.append(historyElement('span', 'draft-info', 'Системный звук не подтверждён.'));
         if (d.history_id && d.state === 'failed') card.append(historyElement('span', 'draft-info', 'Предыдущий текст сохранён.'));
         const actions = historyElement('div', 'draft-actions');
         const busy = recoveryDeleting || analysisInProgress || Boolean(pendingAudioJob);

@@ -778,6 +778,10 @@ function renderAnalysisWarnings(warnings, metadata) {
     if (!analysisWarnings) return;
     analysisWarnings.textContent = '';
     const items = Array.isArray(warnings) ? warnings.filter(Boolean) : [];
+    if (isMetadataFlagSet(metadata?.capture_partial)) {
+        const warning = 'Запись созвона завершилась досрочно. Часть разговора могла не попасть в аудиофайл.';
+        if (!items.includes(warning)) items.push(warning);
+    }
     if (isMetadataFlagSet(metadata?.transcription_partial)) {
         const warning = 'Часть аудио не удалось расшифровать. Доступный текст сохранён.';
         if (!items.includes(warning)) items.push(warning);

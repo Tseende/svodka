@@ -188,3 +188,24 @@ test('keeps the stop control when a rejected stop leaves the native recording ac
   ]);
   assert.equal(playback[0][0], 'review');
 });
+
+test('native start captures the selected count before any stop, and uses the persisted channel layout', async () => {
+  const { context } = callRecordingContext(wave(1000, 1000), 2);
+  const old = context.window.__openSpeekInvoke;
+  const args = [];
+  context.window.__openSpeekInvoke = async (name, data) => {
+    if (name === 'start_recording') {
+      args.push(data);
+      return old(name, data);
+    }
+    if (name === 'stop_recording') {
+      return { recording_id:'synthetic', capture_channels:2, system_audio_present:false };
+    }
+    return old(name, data);
+  };
+  await context.toggleCallRecording();
+  assert.equal(args[0].participantCount, 2);
+  assert.equal(args[0].speakerLayout, undefined);
+  await context.toggleCallRecording();
+  assert.equal(context.recordedSpeakerLayout, 'mixed');
+});

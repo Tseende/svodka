@@ -128,6 +128,7 @@ function selectedMicrophone() {
 }
 
 let callRecordingPendingRead = false;
+let callRecordingProfile = null;
 let callRecordingWarning = '';
 
 async function toggleCallRecording() {
@@ -141,9 +142,12 @@ async function toggleCallRecording() {
             if (dictationRecording) throw new Error('Сначала завершите диктовку.');
             const participantCount = getCallParticipantCount();
             updatePrimaryActionState();
-            const capture = await window.__openSpeekInvoke('start_recording', { mode: 'meeting', device: selectedMicrophone() });
+            const capture = await window.__openSpeekInvoke('start_recording', {
+                mode: 'meeting', device: selectedMicrophone(), participantCount,
+            });
             recordedBlob = null;
             callRecordingId = null;
+            callRecordingProfile = null;
             recordedParticipantCount = null;
             recordingParticipantCount = participantCount;
             clearRecordingPlayback(document.getElementById('audioPlayback'));
@@ -156,6 +160,7 @@ async function toggleCallRecording() {
             if (!callRecordingPendingRead) {
                 const stopped = await window.__openSpeekInvoke('stop_recording');
                 callRecordingId = stopped?.recording_id;
+                callRecordingProfile = stopped || null;
                 callRecordingWarning = stopped?.partial ? ' Часть аудио не записалась.' : '';
                 callRecordingActive = false;
                 callVoice.finish();
@@ -171,7 +176,14 @@ async function toggleCallRecording() {
             }
             const signal = await nativeRecordingSignals(audio);
             recordedBlob = audio;
-            const useSeparateChannels = signal && (signal.system || recordingParticipantCount >= 3);
+            // Match the native capture's persisted layout so a retry after restarting
+            // keeps the same participant/channel hints. Old native responses can use
+            // the existing waveform probe as a fallback.
+            const nativeChannels = callRecordingProfile?.capture_channels;
+            const nativeSystem = callRecordingProfile?.system_audio_present;
+            const useSeparateChannels = typeof nativeChannels === 'number' && typeof nativeSystem === 'boolean'
+                ? nativeChannels >= 2 && (nativeSystem || recordingParticipantCount >= 3)
+                : signal && (signal.system || recordingParticipantCount >= 3);
             recordedSpeakerLayout = useSeparateChannels ? 'rm_left_employee_right' : 'mixed';
             recordedParticipantCount = recordingParticipantCount;
             const playback = document.getElementById('audioPlayback');

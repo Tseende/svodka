@@ -242,3 +242,22 @@ test('switching meetings before settings are read cancels the queued chat action
     gate.resolve(settings);await pending;
     assert.equal(calls.length,0);assert.equal(prompts.length,0);assert.equal(input.value,'Different meeting text');
 });
+test('a capture stopped before any ASR job recovers stereo layout and participant count without reading WAV into UI',async()=>{
+    const {ctx,calls,nodes}=harness();
+    const d={...localDraft, state:'saved', history_id:null, capture_partial:true, system_audio_present:false,
+        intent:{participant_count:6,speaker_layout:'rm_left_employee_right'}};
+    ctx.fetch=async (url, opts={})=>{
+        calls.push([url,opts]);
+        if(url.endsWith('/recording/call-a/jobs'))return Response.json({job_id:'local'},{status:202});
+        if(url.endsWith('/jobs/local'))return Response.json({status:'success',transcription:'Test',history_id:10});
+        return Response.json({drafts:[d]});
+    };
+    await ctx.loadRecoveryDrafts();
+    assert.ok(nodes.recoveryDrafts.all().some(n=>n.textContent==='Записана только часть разговора.'));
+    await ctx.retryDraft(d,false);
+    const sent=calls.find(([,o])=>o.method==='POST');
+    const fields=JSON.parse(sent[1].body);
+    assert.equal(fields.participant_count,'6');assert.equal(fields.speaker_layout,'rm_left_employee_right');
+    assert.equal(fields.file,undefined);
+    assert.ok(!calls.some(([url])=>url.endsWith('/recording/call-a')));
+});

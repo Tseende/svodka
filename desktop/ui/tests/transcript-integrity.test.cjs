@@ -120,3 +120,15 @@ test('an untimed hit restores full text after a timed search', async () => {
   await ctx.openTranscriptHit({ analysis_id: 1, segment_idx: null });
   assert.equal(text.dataset.timed, undefined);
 });
+
+test('incomplete capture is warned on history reopen separately from recognition quality', async () => {
+  const ctx = workspace({ fetch: async () => Response.json({
+    status:'success', analysis:{analysis_result:'Готовые итоги', capture_partial:1, transcription_partial:0},
+  }) });
+  await ctx.loadAnalysisDetail(2);
+  assert.match(ctx.analysisWarnings.warning, /завершилась досрочно/);
+  ctx.renderAnalysisWarnings([], { capture_partial:null, transcription_partial:0 });
+  assert.equal(ctx.analysisWarnings.style.display, 'none');
+  ctx.renderAnalysisWarnings([], { capture_partial:0, transcription_partial:1 });
+  assert.match(ctx.analysisWarnings.warning, /не удалось расшифровать/);
+});
