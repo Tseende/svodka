@@ -91,6 +91,7 @@ test('local transcript-only requests and notice use the same explicit cleanup pr
     analyzeBtn: {}, clearBtn: {}, callParticipants: {}, transcribeOnlyBtn: {},
     callRecordingActive: false, callRecordingPendingRead: false, analysisInProgress: false,
     recordedBlob: null, pendingAudioJob: null, MIN_RECORDING_BYTES: 1,
+    confirmTextDestination: async () => ({provider:'test',model:'test',revision:'test'}),
     feedProgressStep: noop, submitAudioJob: form => form.get('cleanup_transcript'),
   });
   vm.runInNewContext(functions('modules/prefs', 'cleanupEnabled', 'updatePrimaryActionState'), ctx);

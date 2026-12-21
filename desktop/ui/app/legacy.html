@@ -45,6 +45,13 @@
                     <h2 id="recentTitle">Недавние</h2>
                 </div>
                 <div class="recent-scroll">
+                    <section id="recoveryShelf" aria-labelledby="recoveryTitle" hidden>
+                        <h3 id="recoveryTitle" class="history-hits-label">Незавершённые записи</h3>
+                        <div id="recoveryDrafts"></div>
+                        <p id="recoveryStatus" role="status" class="history-empty" hidden></p>
+                        <button type="button" class="btn btn-quiet btn-small" id="refreshDrafts">Обновить</button>
+                        <button type="button" class="btn btn-quiet btn-small" id="clearDrafts" hidden>Удалить черновики…</button>
+                    </section>
                     <div class="history-hits" id="historyHits" hidden></div>
                     <div class="history-list" id="historyList"></div>
                     <button type="button" class="nav-item history-more" id="historyMoreBtn" hidden>Показать ещё</button>

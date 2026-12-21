@@ -132,7 +132,7 @@ test('stopped audio polling resumes the same background job and keeps the transc
     const displayed = [];
     const context = {
         AUDIO_JOB_ENDPOINT: '/api/analyze_audio/jobs',
-        pendingAudioJob: null,
+        pendingAudioJob: null, analysisInProgress: false, recoveryDeleting: false, CLOUD_TRANSCRIPTION_MODE: 'cloud',
         hideError() {},
         updatePrimaryActionState() {},
         feedStart() {},
@@ -200,6 +200,7 @@ test('transcript correction is requested for calls and uploaded media, even with
             lengthMode: { value: 'Medium' },
             callRecordingId: 'native-recording',
             feedProgressStep() {},
+            confirmTextDestination: async () => ({provider:'test',model:'test',revision:'test'}),
             submitAudioJob: fields => fields.get('cleanup_transcript'),
         },
     );

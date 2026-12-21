@@ -1,29 +1,4 @@
 const MICROPHONE_PREFERENCE_KEY = 'openspeek.microphone';
-const CLOUD_TRANSCRIPTION_CONSENT_KEY = 'openspeek.cloudTranscriptionConsent';
-
-function hasCloudTranscriptionConsent() {
-    try {
-        return localStorage.getItem(CLOUD_TRANSCRIPTION_CONSENT_KEY) === 'accepted';
-    } catch (_) {
-        return false;
-    }
-}
-
-function ensureCloudTranscriptionConsent() {
-    if (hasCloudTranscriptionConsent()) {
-        return true;
-    }
-
-    const accepted = window.confirm(
-        'Для облачной расшифровки аудио отправляется в OpenRouter. Продолжить?'
-    );
-    if (accepted) {
-        try {
-            localStorage.setItem(CLOUD_TRANSCRIPTION_CONSENT_KEY, 'accepted');
-        } catch (_) {}
-    }
-    return accepted;
-}
 
 function loadMicrophonePreference() {
     try {
@@ -76,7 +51,7 @@ function updatePrimaryActionState() {
     resumeButton.hidden = !pendingAudioJob || analysisInProgress;
     resumeButton.disabled = transcriptInProgress();
     document.getElementById('analysisActions').hidden = currentInputMode === 'record'
-        && !recordedBlob && !callRecordingId && !callRecordingPendingRead && !analysisInProgress;
+        && !recordedBlob && !callRecordingId && !callRecordingPendingRead && !analysisInProgress && !pendingAudioJob;
     analyzeBtn.disabled = busy || !analysisType.value;
     clearBtn.disabled = callRecordingActive;
     callParticipants.disabled = transcriptInProgress() || callRecordingPendingRead || Boolean(recordedBlob);

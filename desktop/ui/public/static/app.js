@@ -152,7 +152,7 @@ function bindDesktopActions() {
             if (pendingAudioJob && canSwitchTranscript()) void runAnalysis(pendingAudioJob);
         }],
         ['clearBtn', () => {
-            if ((callRecordingId || recordedBlob || callRecordingPendingRead) && !confirm('Очистить текущий черновик и удалить запись из него?')) return;
+            if ((callRecordingId || recordedBlob || callRecordingPendingRead) && !confirm('Очистить форму? Сохранённая запись останется в «Незавершённых».')) return;
             clearAll();
         }],
         ['newTranscript', () => startNewTranscript()],
@@ -278,7 +278,8 @@ async function startAnalysis(transcribeOnly = false, mode = currentInputMode) {
     });
 }
 
-async function runAnalysis({ id, source, transcribeOnly, recording, uploadedFile, textAnalysis, text }) {
+async function runAnalysis({ id, source, transcribeOnly, recording, uploadedFile, textAnalysis, text, draftId, retryFields }) {
+    if (analysisInProgress || recoveryDeleting) return;
     let wait;
     hideError();
     analysisInProgress = true;
@@ -296,8 +297,12 @@ async function runAnalysis({ id, source, transcribeOnly, recording, uploadedFile
         } else {
             startAudioProgress(transcribeOnly);
             if (!id) {
-                id = await analyzeAudio(transcribeOnly, { recording, file: uploadedFile });
-                pendingAudioJob = { id, source, transcribeOnly, recording };
+                draftId ||= recording ? callRecordingId : null;
+                if (retryFields?.get('transcription_mode') === CLOUD_TRANSCRIPTION_MODE) await authorizeCloudAudio(retryFields);
+                id = retryFields ? await submitAudioJob(retryFields, draftId)
+                    : await analyzeAudio(transcribeOnly, { recording, file: uploadedFile });
+                pendingAudioJob = { id, source, transcribeOnly, recording, draftId };
+                if (draftId) void loadRecoveryDrafts();
             }
             wait = startAnalysisWait(3_600_000);
             result = await pollAudioJob(id, wait.signal, (snapshot, processing) => {
@@ -307,6 +312,12 @@ async function runAnalysis({ id, source, transcribeOnly, recording, uploadedFile
         }
         
         if (result && ['success', 'transcribed'].includes(result.status)) {
+            if (result.history_id) {
+                consumeRecordedAudio(recording);
+                // A successful checkpoint owns the result. A repeated click must use the
+                // draft's explicit retry path, even if recovery started from the sidebar.
+                if (draftId && callRecordingId === draftId) consumeRecordedAudio(recordedBlob);
+            }
             if (transcribeOnly) await displayTranscriptionResult(result, recording);
             else {
                 if (result.status === 'success') consumeRecordedAudio(recording);
@@ -317,6 +328,12 @@ async function runAnalysis({ id, source, transcribeOnly, recording, uploadedFile
         }
         
     } catch (error) {
+        if (error.httpStatus === 404 && id) {
+            pendingAudioJob = null;
+            feedFail('Эта задача больше не выполняется. Проверьте незавершённые записи и «Недавние».');
+            await Promise.all([loadRecoveryDrafts(draftId), loadHistory()]);
+            return;
+        }
         if (id && pendingAudioJob?.id === id) {
             feedProgressDone(wait?.signal.aborted ? 'Ожидание остановлено' : 'Связь с сервисом прервана');
             feedNote('К этой обработке можно вернуться кнопкой «Вернуться к обработке».');
@@ -341,6 +358,7 @@ async function runAnalysis({ id, source, transcribeOnly, recording, uploadedFile
         wait?.finish();
         analysisInProgress = false;
         updatePrimaryActionState();
+        if (draftId) void loadRecoveryDrafts(draftId);
     }
 }
 
@@ -395,10 +413,6 @@ function startAudioProgress(transcribeOnly) {
 
 async function analyzeAudio(transcribeOnly, { recording, file }) {
     const transcriptionMode = transcriptionModeSelect.value;
-    if (transcriptionMode === CLOUD_TRANSCRIPTION_MODE && !ensureCloudTranscriptionConsent()) {
-        throw new Error('Облачная расшифровка отменена. На компьютере можно расшифровать через GigaAM.');
-    }
-
     const isCallRecording = recording?.size >= MIN_RECORDING_BYTES;
     const formData = new FormData();
     
@@ -417,7 +431,13 @@ async function analyzeAudio(transcribeOnly, { recording, file }) {
     formData.append('length_mode', lengthMode?.value || 'Medium');
     formData.append('transcription_mode', transcriptionMode);
     formData.append('transcribe_only', transcribeOnly);
-    formData.append('cleanup_transcript', String(cleanupEnabled()));
+    const cleanup = cleanupEnabled();
+    formData.append('cleanup_transcript', String(cleanup));
+    if (transcriptionMode === CLOUD_TRANSCRIPTION_MODE) await authorizeCloudAudio(formData);
+    if (!transcribeOnly || cleanup) {
+        const purpose = !transcribeOnly && cleanup ? 'Правка текста и создание отчёта.' : !transcribeOnly ? 'Создание отчёта.' : 'Облачная правка текста.';
+        formData.append('confirmed_text_route', JSON.stringify(await confirmTextDestination(purpose)));
+    }
     feedProgressStep('prepare', 'Передаём запись локальному сервису');
     return submitAudioJob(formData, isCallRecording ? callRecordingId : null);
 }
@@ -462,7 +482,7 @@ async function submitAudioJob(formData, recordingId, signal) {
                 body: JSON.stringify(fields),
             });
         }
-        if (!response || (response.status === 404 && formData.has('file'))) {
+        if (!recordingId) {
             response = await fetch(AUDIO_JOB_ENDPOINT, { method: 'POST', body: formData, signal });
         }
     } catch (error) {
@@ -484,7 +504,10 @@ async function pollAudioJob(id, signal, onProgress) {
         let result;
         try {
             response = await fetch(`${AUDIO_JOB_ENDPOINT}/${encodeURIComponent(id)}`, { signal });
-            result = await response.json();
+            result = await response.json().catch(error => {
+                if (response.status === 404) return {};
+                throw error;
+            });
             connectionErrors = 0;
         } catch (error) {
             if (signal.aborted) throw signal.reason;
@@ -500,7 +523,7 @@ async function pollAudioJob(id, signal, onProgress) {
                 if (response.ok || (response.status === 503 && result.status === 'transcribed' && result.transcription)) {
                     return result;
                 }
-                throw new Error(result.detail || `HTTP ${response.status}`);
+                throw Object.assign(new Error(result.detail || `HTTP ${response.status}`), { httpStatus: response.status });
             }
         }
         await new Promise(resolve => setTimeout(resolve, 1000));
@@ -528,11 +551,10 @@ async function displayTranscriptionResult(result, recording) {
     updateResultTitle();
     renderAnalysisWarnings(result.warnings, result.metadata);
     feedProgressDone('Расшифровка готова', result.status === 'transcribed');
-    const { message, action } = renderStandaloneTranscript(result, { recording });
+    const { message, action } = renderStandaloneTranscript(result, { recording, historyId: result.history_id });
     action.disabled = true;
-
-    const saved = await saveAnalysis(result);
-    action.disabled = false;
+    const saved = result.history_id ? { id: result.history_id, segmentsSaved: true } : await saveAnalysis(result);
+    action.disabled = (result.report_status || result.metadata?.report_status) === 'pending';
     if (saved?.id && message.isConnected) {
         currentAnalysisId = saved.id;
         updateResultTitle();
@@ -565,7 +587,23 @@ function renderStandaloneTranscript(result, { recording, historyId } = {}) {
         feedAppend(statsAction, { reveal: false });
     }
 
-    const action = feedNode('button', 'btn btn-primary btn-small', 'Создать отчёт');
+    const reportStatus = result.report_status || result.metadata?.report_status;
+    if (reportStatus === 'failed') {
+        const code = result.report_error_code || result.metadata?.report_error_code;
+        const reason = { route_changed: 'Выбранное подключение изменилось.', provider_unavailable: 'Выбранный провайдер не ответил.',
+            timeout: 'Время ожидания истекло.', interrupted: 'Предыдущий запрос был прерван.' }[code];
+        feedNote('Текст расшифровки сохранён. Отчёт не сформирован. ' +
+            (reason || result.metadata?.report_error_message || 'Проверьте настройки подключения и повторите запрос.'), 'error');
+    }
+    const pending = reportStatus === 'pending';
+    const action = feedNode('button', 'btn btn-primary btn-small', pending ? 'Отчёт формируется' : reportStatus === 'failed' ? 'Повторить отчёт' : 'Создать отчёт');
+    action.disabled = pending;
+    if (pending && historyId) {
+        const refresh = feedNode('button', 'btn btn-quiet btn-small', 'Обновить статус');
+        refresh.type = 'button';
+        refresh.addEventListener('click', () => void loadAnalysisDetail(historyId, true));
+        feedAppend(refresh, { reveal: false });
+    }
     action.type = 'button';
     action.addEventListener('click', async () => {
         if (analysisInProgress) return;
@@ -574,7 +612,10 @@ function renderStandaloneTranscript(result, { recording, historyId } = {}) {
         action.disabled = true;
         updatePrimaryActionState();
         try {
-            const report = await analyzeText(result.transcription, null, wait.signal);
+            const transcriptId = historyId || currentAnalysisId;
+            const report = transcriptId
+                ? await requestSavedReport(transcriptId, wait.signal)
+                : await analyzeText(result.transcription, null, wait.signal);
             if (report.status !== 'success' || !report.analysis) {
                 throw new Error('Сервер не вернул отчёт.');
             }
@@ -588,10 +629,7 @@ function renderStandaloneTranscript(result, { recording, historyId } = {}) {
                 metadata: { ...result.metadata, ...report.metadata },
             };
             const title = currentAnalysisTitle;
-            const transcriptId = currentAnalysisId;
-            if (transcriptId) feedProgressStep('save');
-            const saved = transcriptId ? await saveAnalysis(completed, transcriptId) : null;
-            if (transcriptId && !saved?.id) throw new Error('Не удалось сохранить отчёт в существующей записи.');
+            const saved = transcriptId ? { id: transcriptId, segmentsSaved: true } : null;
             if (!action.isConnected) return;
             action.remove();
             statsAction?.remove();
@@ -601,7 +639,14 @@ function renderStandaloneTranscript(result, { recording, historyId } = {}) {
             if (action.isConnected) {
                 feedProgressDone('Отчёт не создан', true);
                 feedNote(`Не удалось создать отчёт. ${error.message}`, 'error');
+                action.textContent = 'Повторить отчёт';
                 action.disabled = false;
+                if (historyId && !action.parentElement?.querySelector('[data-refresh-saved]')) {
+                    const refresh = feedNode('button', 'btn btn-quiet btn-small', 'Обновить статус');
+                    refresh.type = 'button'; refresh.dataset.refreshSaved = 'true';
+                    refresh.addEventListener('click', () => void loadAnalysisDetail(historyId, true));
+                    feedAppend(refresh, { reveal: false });
+                }
             }
         } finally {
             wait.finish();
@@ -616,9 +661,10 @@ function renderStandaloneTranscript(result, { recording, historyId } = {}) {
 async function displayResults(result, recording, { saved, title = null } = {}) {
     if (result.status === 'transcribed') {
         await displayTranscriptionResult(result, recording);
-        feedNote(result.detail ? `Отчёт не создан. ${result.detail}` : 'Отчёт не создан.', 'error');
+        if (!result.report_status) feedNote('Отчёт не создан.', 'error');
         return;
     }
+    saved ||= result.history_id ? { id: result.history_id, segmentsSaved: true } : null;
     currentAnalysis = result.analysis;
     currentTranscription = result.transcription || null;
     currentAnalysisId = null;
@@ -763,7 +809,12 @@ function renderAnalysisMetadata(metadata) {
         analysisMeta.classList.add('is-warning');
         return;
     }
-    analysisMeta.textContent = `Модель: ${labels.get(used)}${reportLabel}`;
+    let route = metadata.text_route || metadata.report_route;
+    if (typeof route === 'string') {
+        try { route = JSON.parse(route); } catch { route = null; }
+    }
+    const destination = route && [route.provider, route.upstream].filter(Boolean).join(' → ');
+    analysisMeta.textContent = `Модель: ${labels.get(used)}${destination ? ' · ' + destination : ''}${reportLabel}`;
     analysisMeta.classList.toggle('is-warning', truncated);
 }
 
@@ -780,7 +831,7 @@ function canSwitchTranscript() {
 function startNewTranscript() {
     if (!canSwitchTranscript()) return;
     const hasDraft = textInput.value.trim() || selectedUploadFile || recordedBlob || callRecordingPendingRead;
-    if ((callRecordingPendingRead || (hasDraft && !currentAnalysisId)) && !confirm('Начать новый транскрипт и очистить текущий черновик?')) return;
+    if ((callRecordingPendingRead || (hasDraft && !currentAnalysisId)) && !confirm('Начать новый транскрипт и очистить форму? Сохранённая запись останется в «Незавершённых».')) return;
     clearAll();
     inputTabList.querySelector('[aria-selected="true"]').focus();
 }
@@ -812,10 +863,7 @@ function clearAll() {
     renderAnalysisWarnings([]);
 
     // Reset recording state
-    if (callRecordingId) {
-        void window.__openSpeekInvoke('discard_recording', { recordingId: callRecordingId })
-            .catch(error => console.warn('Recording cleanup failed:', error));
-    }
+    // Clearing the form is not consent to erase a durable meeting or its linked history.
     callRecordingId = null;
     callRecordingPendingRead = false;
     recordedBlob = null;
@@ -857,6 +905,7 @@ window.addEventListener('load', async () => {
                 transcriptionModeSelect.value = LOCAL_TRANSCRIPTION_MODE;
                 localStorage.setItem(TRANSCRIPTION_MODE_STORAGE_KEY, LOCAL_TRANSCRIPTION_MODE);
             }
+            void loadRecoveryDrafts();
             void prepareGigaamOnStartup();
             void loadHistory();
             await refreshAudioDeviceLists().catch(error => {

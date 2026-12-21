@@ -490,11 +490,11 @@ function startResultRename() {
     document.getElementById('renameResultBtn').addEventListener('click', startResultRename);
 })();
 
-async function loadAnalysisDetail(analysisId) {
+async function loadAnalysisDetail(analysisId, force = false) {
     if (!canSwitchTranscript()) return;
     const token = ++historyDetailToken;
     historyDetailRequestId = analysisId;
-    if (analysisId === currentAnalysisId) {
+    if (!force && analysisId === currentAnalysisId) {
         resultsSection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         return true;
     }
@@ -506,7 +506,7 @@ async function loadAnalysisDetail(analysisId) {
         const data = await response.json();
         if (token !== historyDetailToken || transcriptInProgress()) return;
         if (data.status === 'success' && data.analysis) {
-            clearChatDraft();
+            if (analysisId !== currentAnalysisId) clearChatDraft();
             currentAnalysis = data.analysis.analysis_result;
             currentTranscription = data.analysis.transcription;
             currentAnalysisId = analysisId;
@@ -572,13 +572,14 @@ async function loadAnalysisDetail(analysisId) {
 }
 
 async function deleteAnalysis(analysisId) {
-    if (!confirm('Удалить этот анализ из истории? Это нельзя отменить.')) return;
+    if (!confirm('Удалить эту запись истории, её текст, отчёт, варианты и чат? Связанный черновик с локальной копией аудио также будет удалён. Экспортированные файлы останутся.')) return;
 
     try {
         const response = await fetch(`${API_BASE_URL}/api/history/${analysisId}`, {
             method: 'DELETE'
         });
         if (response.ok) {
+            if (recoveryDrafts.some(d => d.history_id === analysisId && d.id === callRecordingId)) forgetDeletedCapture();
             if (analysisId === historyDetailRequestId) historyDetailToken += 1;
             if (analysisId === currentAnalysisId) {
                 currentAnalysisId = null;
@@ -587,7 +588,8 @@ async function deleteAnalysis(analysisId) {
                 hideResults();
                 updateChatVisibility();
             }
-            loadHistory();
+            void loadRecoveryDrafts();
+            void loadHistory();
         } else {
             showError('Не удалось удалить анализ из истории.');
         }

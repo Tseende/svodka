@@ -161,6 +161,7 @@ async function toggleCallRecording() {
                 callVoice.finish();
                 showSystemAudioState();
                 callRecordingPendingRead = true;
+                void loadRecoveryDrafts();
                 try { await window.__openSpeekInvoke('archive_recording', { recordingId: callRecordingId }); } catch (error) { callRecordingWarning += ` Не удалось сохранить копию: ${error.message || error}`; }
             }
             const audio = await fetchRecordedAudio(callRecordingId);

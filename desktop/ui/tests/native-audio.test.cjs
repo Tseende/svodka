@@ -105,6 +105,7 @@ function callRecordingContext(samples, participantCount = 2) {
     },
     dictationBusy: false, callRecordingPendingRead: false, callRecordingActive: false, dictationRecording: false,
     MIN_RECORDING_BYTES: 2048,
+    loadRecoveryDrafts() {},
     nativeRecordingSignals: detectSignals, Blob, URL: { createObjectURL: () => 'blob:recording' },
     selectedMicrophone: () => null,
     getCallParticipantCount: () => participantCount,
