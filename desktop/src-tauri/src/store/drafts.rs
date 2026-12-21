@@ -23,6 +23,9 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
         CREATE TRIGGER IF NOT EXISTS draft_cleanup_after_completion AFTER UPDATE OF state ON recording_drafts
           WHEN NEW.state='completed' AND OLD.state!='completed'
           BEGIN INSERT OR IGNORE INTO draft_file_cleanup(id) VALUES(NEW.id); END;
+        CREATE TRIGGER IF NOT EXISTS draft_prevent_active_delete BEFORE DELETE ON recording_drafts
+          WHEN OLD.state='transcribing'
+          BEGIN SELECT RAISE(ABORT, 'Cannot delete an active recording draft'); END;
         CREATE TRIGGER IF NOT EXISTS draft_cleanup_after_delete AFTER DELETE ON recording_drafts
           BEGIN INSERT OR IGNORE INTO draft_file_cleanup(id) VALUES(OLD.id); END;
         CREATE TRIGGER IF NOT EXISTS draft_delete_with_history BEFORE DELETE ON analysis_history
@@ -313,15 +316,61 @@ impl Store {
         self.connect()?.execute("INSERT OR IGNORE INTO draft_file_cleanup(id) SELECT id FROM recording_drafts WHERE id=? AND state='completed'",[id])?;
         self.drain_draft_cleanup()
     }
-    pub(crate) fn delete_recording_draft(&self, id: &str) -> Result<bool> {
+    /// None means an active attempt must finish before the draft can be deleted.
+    pub(crate) fn delete_recording_draft(&self, id: &str) -> Result<Option<bool>> {
         if !uuid(id) {
-            return Ok(false);
+            return Ok(Some(false));
         }
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if Self::has_active_draft(&tx, Some(id))? {
+            return Ok(None);
+        }
+        if !self.delete_unfinished_draft(&tx, id)? {
+            return Ok(Some(false));
+        }
+        tx.commit()?;
+        self.drain_draft_cleanup()?;
+        Ok(Some(true))
+    }
+    /// Clear the unfinished queue, not the history. False means an active
+    /// attempt prevented the operation; no rows or files were deleted.
+    pub(crate) fn clear_recording_drafts(&self) -> Result<bool> {
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if Self::has_active_draft(&tx, None)? {
+            return Ok(false);
+        }
+        for id in ids(
+            &tx,
+            "SELECT id FROM recording_drafts WHERE state!='completed'",
+        )? {
+            self.delete_unfinished_draft(&tx, &id)?;
+        }
+        tx.commit()?;
+        self.drain_draft_cleanup()?;
+        Ok(true)
+    }
+    fn has_active_draft(tx: &rusqlite::Transaction<'_>, id: Option<&str>) -> Result<bool> {
+        match id {
+            Some(id) => tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM recording_drafts WHERE id=? AND state='transcribing')",
+                [id],
+                |r| r.get(0),
+            ),
+            None => tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM recording_drafts WHERE state='transcribing')",
+                [],
+                |r| r.get(0),
+            ),
+        }
+    }
+    fn delete_unfinished_draft(&self, tx: &rusqlite::Transaction<'_>, id: &str) -> Result<bool> {
+        // Check under the same write lock as checkpointing; a stale draft button
+        // must never delete a transcript that completed after the view was loaded.
         let row: Option<(String, Option<i64>, String)> = tx
             .query_row(
-                "SELECT state,history_id,file_relpath FROM recording_drafts WHERE id=?",
+                "SELECT state,history_id,file_relpath FROM recording_drafts WHERE id=? AND state NOT IN ('completed','transcribing')",
                 [id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
@@ -329,27 +378,23 @@ impl Store {
         let Some((state, history, rel)) = row else {
             return Ok(false);
         };
-        // A missing managed file is not grounds to discard a usable transcription.
-        let missing = state == "audio_missing"
-            || (state != "completed"
-                && (rel != wav_name(id)? || !is_regular(&self.recording_dir()?.join(&rel))?));
-        if let Some(h) = history.filter(|_| !missing) {
-            tx.execute("DELETE FROM transcript_search WHERE analysis_id=?", [h])?;
-            tx.execute("DELETE FROM analysis_history WHERE id=?", [h])?;
+        if let Some(h) = history {
+            // The file may have vanished since startup. Retain any usable text
+            // even if recovery has not yet advanced the draft to audio_missing.
+            let has_audio = state != "audio_missing"
+                && rel == wav_name(id)?
+                && is_regular(&self.recording_dir()?.join(&rel))?;
+            if has_audio {
+                tx.execute("DELETE FROM transcript_search WHERE analysis_id=?", [h])?;
+                tx.execute("DELETE FROM analysis_history WHERE id=?", [h])?;
+            }
         }
-        tx.execute("DELETE FROM recording_drafts WHERE id=?", [id])?;
-        tx.commit()?;
-        self.drain_draft_cleanup()?;
+        // Deleting linked history above may already have removed this draft.
+        tx.execute(
+            "DELETE FROM recording_drafts WHERE id=? AND state NOT IN ('completed','transcribing')",
+            [id],
+        )?;
         Ok(true)
-    }
-    pub(crate) fn clear_recording_drafts(&self) -> Result<()> {
-        let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute("DELETE FROM transcript_search WHERE analysis_id IN (SELECT history_id FROM recording_drafts WHERE state!='audio_missing')",[])?;
-        tx.execute("DELETE FROM analysis_history WHERE id IN (SELECT history_id FROM recording_drafts WHERE state!='audio_missing')",[])?;
-        tx.execute("DELETE FROM recording_drafts", [])?;
-        tx.commit()?;
-        self.drain_draft_cleanup()
     }
     pub(super) fn drain_draft_cleanup(&self) -> Result<()> {
         let mut db = self.connect()?;
@@ -508,9 +553,9 @@ mod tests {
         fs::remove_file(s.draft_audio_path(&id).unwrap().unwrap()).unwrap();
         assert!(s.begin_draft_attempt(&id, &json!({})).unwrap().is_none());
         assert_eq!(row(&s, &id)["state"], "audio_missing");
-        assert!(s.delete_recording_draft(&id).unwrap());
+        assert_eq!(s.delete_recording_draft(&id).unwrap(), Some(true));
         assert!(s.get_analysis(h).unwrap().is_some());
-        assert!(!s.delete_recording_draft(&id).unwrap());
+        assert_eq!(s.delete_recording_draft(&id).unwrap(), Some(false));
     }
     #[test]
     fn disappear_after_startup_before_delete_still_preserves_previous_partial() {
@@ -518,7 +563,7 @@ mod tests {
         let id = capture(&s);
         let h = partial(&s, &id);
         fs::remove_file(s.draft_audio_path(&id).unwrap().unwrap()).unwrap();
-        assert!(s.delete_recording_draft(&id).unwrap());
+        assert_eq!(s.delete_recording_draft(&id).unwrap(), Some(true));
         assert!(s.get_analysis(h).unwrap().is_some());
     }
     #[test]
@@ -533,7 +578,7 @@ mod tests {
             if via_history {
                 assert!(s.delete_analysis(h).unwrap());
             } else {
-                assert!(s.delete_recording_draft(&id).unwrap());
+                assert_eq!(s.delete_recording_draft(&id).unwrap(), Some(true));
             }
             assert!(!local.exists());
             assert!(s.get_analysis(h).unwrap().is_none());
@@ -541,12 +586,115 @@ mod tests {
         let id = capture(&s);
         let h = partial(&s, &id);
         let local = s.draft_audio_path(&id).unwrap().unwrap();
-        s.clear_recording_drafts().unwrap();
+        assert!(s.clear_recording_drafts().unwrap());
         assert!(s.list_recording_drafts().unwrap().is_empty());
         assert!(!local.exists());
         assert!(s.get_analysis(h).unwrap().is_none());
         assert!(s.get_analysis(unrelated).unwrap().is_some());
         assert!(export.path().exists());
+    }
+    #[test]
+    fn stale_draft_delete_and_bulk_clear_preserve_completed_history_and_search() {
+        let (_d, s) = setup();
+        let id = capture(&s);
+        let history = partial(&s, &id);
+        let wav = s.draft_audio_path(&id).unwrap().unwrap();
+        let attempt = s.begin_draft_attempt(&id, &json!({})).unwrap().unwrap();
+        // Simulate checkpoint winning the write lock just before a stale delete request.
+        assert_eq!(s.connect().unwrap().execute(
+            "UPDATE recording_drafts SET state='completed' WHERE id=? AND attempt_id=? AND state='transcribing'",
+            params![id, attempt],
+        ).unwrap(), 1);
+        assert!(s.list_recording_drafts().unwrap().is_empty());
+        assert_eq!(s.delete_recording_draft(&id).unwrap(), Some(false));
+        assert!(s.clear_recording_drafts().unwrap());
+        assert!(!wav.exists()); // Completion cleanup still runs.
+        assert!(s.get_analysis(history).unwrap().is_some());
+        assert_eq!(s.search_transcripts("partial", 20, 0).unwrap().len(), 1);
+        let state: String = s
+            .connect()
+            .unwrap()
+            .query_row(
+                "SELECT state FROM recording_drafts WHERE id=?",
+                [&id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, "completed");
+        // Explicit deletion from History still removes the transcript, index and linkage.
+        assert!(s.delete_analysis(history).unwrap());
+        assert!(s.search_transcripts("partial", 20, 0).unwrap().is_empty());
+        assert!(s.get_analysis(history).unwrap().is_none());
+        assert_eq!(s.delete_recording_draft(&id).unwrap(), Some(false));
+    }
+
+    #[test]
+    fn bulk_clear_preserves_linked_text_when_audio_disappears_or_is_already_missing() {
+        let (_d, s) = setup();
+        let mut keep = Vec::new();
+        for recover_first in [true, false] {
+            let id = capture(&s);
+            keep.push(partial(&s, &id));
+            fs::remove_file(s.draft_audio_path(&id).unwrap().unwrap()).unwrap();
+            if recover_first {
+                s.recover_recording_drafts().unwrap();
+            }
+            assert_eq!(
+                row(&s, &id)["state"],
+                if recover_first {
+                    "audio_missing"
+                } else {
+                    "partial"
+                }
+            );
+        }
+        let valid = capture(&s);
+        let wav = s.draft_audio_path(&valid).unwrap().unwrap();
+        let delete = partial(&s, &valid);
+        let attempt = s.begin_draft_attempt(&valid, &json!({})).unwrap().unwrap();
+        assert_eq!(s.delete_recording_draft(&valid).unwrap(), None);
+        assert!(!s.clear_recording_drafts().unwrap());
+        assert_eq!(s.list_recording_drafts().unwrap().len(), 3);
+        assert!(s.get_analysis(delete).unwrap().is_some());
+        assert!(wav.exists());
+        assert!(s.fail_draft_attempt(&valid, &attempt, "timeout").unwrap());
+        assert!(s.clear_recording_drafts().unwrap());
+        assert!(s.list_recording_drafts().unwrap().is_empty());
+        assert!(!s.fail_draft_attempt(&valid, &attempt, "timeout").unwrap());
+        assert!(!wav.exists());
+        assert!(s.get_analysis(delete).unwrap().is_none());
+        for h in keep {
+            assert!(s.get_analysis(h).unwrap().is_some());
+        }
+        assert_eq!(s.search_transcripts("partial", 20, 0).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn history_deletion_cannot_remove_audio_being_used_by_active_retry() {
+        let (_d, s) = setup();
+        let id = capture(&s);
+        let history = partial(&s, &id);
+        let wav = s.draft_audio_path(&id).unwrap().unwrap();
+        let attempt = s.begin_draft_attempt(&id, &json!({})).unwrap().unwrap();
+
+        assert_eq!(s.delete_analysis_if_idle(history).unwrap(), None);
+        assert!(s.delete_analysis(history).is_err());
+        // The SQLite guard also protects another history deletion path added in
+        // the future before it has a chance to queue cleanup of the active WAV.
+        assert!(s
+            .connect()
+            .unwrap()
+            .execute("DELETE FROM analysis_history", [])
+            .is_err());
+        assert_eq!(row(&s, &id)["state"], "transcribing");
+        assert!(s.get_analysis(history).unwrap().is_some());
+        assert!(wav.exists());
+
+        assert!(s.fail_draft_attempt(&id, &attempt, "timeout").unwrap());
+        assert_eq!(s.delete_analysis_if_idle(history).unwrap(), Some(true));
+        assert_eq!(s.delete_analysis_if_idle(history).unwrap(), Some(false));
+        assert!(!wav.exists());
+        assert!(s.list_recording_drafts().unwrap().is_empty());
     }
     #[test]
     fn only_committed_completed_draft_can_release_wav() {
@@ -629,7 +777,7 @@ mod tests {
         assert!(s.draft_audio_path(&id).unwrap().is_none());
         s.recover_recording_drafts().unwrap();
         assert_eq!(row(&s, &id)["state"], "audio_missing");
-        assert!(s.delete_recording_draft(&id).unwrap());
+        assert_eq!(s.delete_recording_draft(&id).unwrap(), Some(true));
         assert_eq!(fs::read(outside.path()).unwrap(), b"external");
         #[cfg(unix)]
         {

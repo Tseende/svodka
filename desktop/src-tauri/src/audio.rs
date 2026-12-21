@@ -1151,7 +1151,10 @@ mod tests {
             .is_none());
         let dest = tempfile::tempdir().unwrap();
         let copy = archive_recording(&state, &call.recording_id, dest.path()).unwrap();
-        assert!(store.delete_recording_draft(&call.recording_id).unwrap());
+        assert_eq!(
+            store.delete_recording_draft(&call.recording_id).unwrap(),
+            Some(true)
+        );
         assert_eq!(std::fs::read(copy).unwrap(), b"synthetic-only");
     }
 

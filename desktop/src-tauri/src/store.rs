@@ -348,15 +348,34 @@ impl Store {
         Ok(cleaned)
     }
     pub fn delete_analysis(&self, id: i64) -> rusqlite::Result<bool> {
+        self.delete_analysis_if_idle(id)?.ok_or_else(|| {
+            rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+                Some("An active attempt is using the underlying recording".into()),
+            )
+        })
+    }
+    /// None means an active retry still owns the linked recording.
+    pub(crate) fn delete_analysis_if_idle(&self, id: i64) -> rusqlite::Result<Option<bool>> {
         let mut connection = self.connect()?;
-        let conn = connection.transaction()?;
+        let conn = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // The history FK trigger removes the linked draft and queues removal of its WAV.
+        // Do not let history deletion bypass the active-attempt guard on draft deletion.
+        let active: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM recording_drafts WHERE history_id=? AND state='transcribing')",
+            [id],
+            |r| r.get(0),
+        )?;
+        if active {
+            return Ok(None);
+        }
         let deleted =
             conn.execute("DELETE FROM analysis_history WHERE id=?", params![id])? > 0;
         // FTS5 rows carry no foreign key, so the cascade cannot reach them.
         conn.execute("DELETE FROM transcript_search WHERE analysis_id=?", params![id])?;
         conn.commit()?;
         self.drain_draft_cleanup()?;
-        Ok(deleted)
+        Ok(Some(deleted))
     }
     pub fn list_templates(&self) -> rusqlite::Result<Vec<Value>> {
         rows(
