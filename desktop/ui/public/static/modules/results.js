@@ -52,6 +52,12 @@ async function saveAnalysis(result, transcriptId = null) {
     if (result.metadata?.analysis_model_used) {
         formData.append('model_used', result.metadata.analysis_model_used);
     }
+
+    // Use the connector that actually produced this report, not current
+    // settings or a previous meeting's consent.
+    if (result.metadata?.text_route && typeof result.metadata.text_route === 'object') {
+        formData.append('text_route', JSON.stringify(result.metadata.text_route));
+    }
     
     if (result.metadata?.original_filename) {
         formData.append('original_filename', result.metadata.original_filename);

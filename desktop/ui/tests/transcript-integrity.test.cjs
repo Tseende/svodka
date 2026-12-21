@@ -132,3 +132,15 @@ test('incomplete capture is warned on history reopen separately from recognition
   ctx.renderAnalysisWarnings([], { capture_partial:0, transcription_partial:1 });
   assert.match(ctx.analysisWarnings.warning, /не удалось расшифровать/);
 });
+
+test('saving text reports records the returned route as metadata, never as new consent',async()=>{
+  let body;
+  const ctx=workspace({fetch:async(url,options)=>{
+    assert.equal(url,'/api/save_analysis'); body=options.body;
+    return Response.json({id:9});
+  }});
+  const route={provider:'test',model:'returned',endpoint:'https://test.invalid',upstream:null};
+  await ctx.saveAnalysis({analysis:'Тестовый отчёт',source_text:'Тестовый исходный текст',metadata:{text_route:route}});
+  assert.deepEqual(JSON.parse(body.get('text_route')),route);
+  assert.equal(body.has('confirmed_text_route'),false);
+});
