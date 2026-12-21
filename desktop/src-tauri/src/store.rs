@@ -439,6 +439,7 @@ impl Store {
         }
         Ok(cleaned)
     }
+    #[cfg(test)]
     pub fn delete_analysis(&self, id: i64) -> rusqlite::Result<bool> {
         self.delete_analysis_if_idle(id)?.ok_or_else(|| {
             rusqlite::Error::SqliteFailure(
