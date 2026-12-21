@@ -28,6 +28,8 @@ struct SettingsState {
     // Consent is valid only for this process and this in-memory account configuration.
     // Keychain and the settings file cannot be updated in one atomic transaction.
     route_revision: uuid::Uuid,
+    #[cfg(test)]
+    test_provider_endpoint: Option<String>,
 }
 
 #[derive(Clone)]
@@ -163,6 +165,8 @@ impl Settings {
             state: Mutex::new(SettingsState {
                 values,
                 route_revision: uuid::Uuid::new_v4(),
+                #[cfg(test)]
+                test_provider_endpoint: None,
             }),
             secrets,
             secure,
@@ -189,6 +193,8 @@ impl Settings {
                 openrouter_upstream: value("OPENROUTER_UPSTREAM"),
                 cleanup_model: saved_model("ANALYSIS_MODEL"),
                 route_revision: state.route_revision.to_string(),
+                #[cfg(test)]
+                test_provider_endpoint: state.test_provider_endpoint.clone(),
                 openrouter_api_key: value("OPENROUTER_API_KEY"),
                 deepseek_api_key: value("DEEPSEEK_API_KEY"),
                 analysis_reasoning: choice("ANALYSIS_REASONING", REASONING, "high"),
@@ -203,6 +209,17 @@ impl Settings {
     pub(super) fn config(&self) -> ApiResult<Config> {
         let state = self.state.lock().map_err(ApiError::internal)?;
         Ok(Self::config_from(&state))
+    }
+
+    #[cfg(test)]
+    #[allow(dead_code)] // Integration tests can configure their own independent HTTP fake.
+    pub(super) fn set_test_endpoint(&self, url: String) {
+        let parsed = reqwest::Url::parse(&url).expect("valid fake provider URL");
+        assert!(
+            parsed.scheme() == "http" && parsed.host_str() == Some("127.0.0.1") && parsed.port().is_some(),
+            "a fake provider URL must use a loopback listener"
+        );
+        self.state.lock().unwrap().test_provider_endpoint = Some(url);
     }
 
     pub(super) fn snapshot(&self) -> ApiResult<Value> {
