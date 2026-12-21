@@ -844,12 +844,7 @@ async fn cloud(
     })
     .await
     .map_err(|error| (error.to_string(), vec![]))?;
-    let alternative = if model == settings::WHISPER_MODELS[0] {
-        settings::WHISPER_MODELS[1]
-    } else {
-        settings::WHISPER_MODELS[0]
-    };
-    let mut model_state = CloudModelState::new(model, alternative);
+    let requested_models = vec![model.to_owned()];
     let mut segments: Vec<(Segment, bool)> = Vec::new();
     let mut cost = 0.0;
     let mut channel_error = None;
@@ -857,8 +852,8 @@ async fn cloud(
         let result = async {
             for (path, offset) in list? {
                 let bytes = tokio::fs::read(path).await.map_err(|error| error.to_string())?;
-                let payload = cloud_with_fallback(
-                    &state.client, TRANSCRIPTIONS_URL, key, &bytes, &mut model_state,
+                let payload = cloud_chunk(
+                    &state.client, TRANSCRIPTIONS_URL, key, model, &bytes,
                 ).await?;
                 cost += payload["usage"]["cost"].as_f64().unwrap_or(0.0);
                 segments.extend(parse_segments(&payload, offset, stereo.then_some(channel)));
@@ -874,15 +869,15 @@ async fn cloud(
     let partial = channel_error.is_some();
     if segments.is_empty() {
         if let Some(error) = channel_error {
-            return Err((error, model_state.models));
+            return Err((error, requested_models));
         }
     }
     Ok(Transcript {
         segments,
-        engine: model_state.active,
+        engine: model.to_owned(),
         used_mode: "cloud",
-        models: model_state.models,
-        fallback: model_state.fallback,
+        models: requested_models,
+        fallback: None,
         cost: Some(cost),
         device: None,
         partial,
@@ -936,43 +931,6 @@ fn run_ffmpeg(command: &mut Command) -> Result<(), String> {
         Ok(())
     } else {
         Err(FAILURE.into())
-    }
-}
-
-struct CloudModelState<'a> {
-    active: String,
-    alternative: &'a str,
-    models: Vec<String>,
-    fallback: Option<String>,
-}
-
-impl<'a> CloudModelState<'a> {
-    fn new(model: &str, alternative: &'a str) -> Self {
-        Self {
-            active: model.to_owned(),
-            alternative,
-            models: vec![model.to_owned()],
-            fallback: None,
-        }
-    }
-}
-
-async fn cloud_with_fallback(
-    client: &reqwest::Client,
-    url: &str,
-    key: &str,
-    bytes: &[u8],
-    state: &mut CloudModelState<'_>,
-) -> Result<Value, String> {
-    match cloud_chunk(client, url, key, &state.active, bytes).await {
-        Ok(payload) => Ok(payload),
-        Err(reason) if state.active != state.alternative => {
-            state.fallback = Some(reason);
-            state.active = state.alternative.to_owned();
-            state.models.push(state.active.clone());
-            cloud_chunk(client, url, key, &state.active, bytes).await
-        }
-        Err(reason) => Err(reason),
     }
 }
 
@@ -1223,10 +1181,14 @@ mod tests {
             let other = jobs.start().unwrap();
             assert!(jobs.start().is_err());
             run_audio_job(&jobs, &id, std::future::pending(), Duration::from_millis(1)).await;
-            jobs.finish(&id, Ok((StatusCode::OK, json!({}))));
+            let next = jobs.start().unwrap();
+            assert_ne!(id, next);
+            jobs.finish(&id, Ok((StatusCode::OK, json!({"text":"late"}))));
             assert_eq!(jobs.response(&id).unwrap().status(), StatusCode::GATEWAY_TIMEOUT);
             assert_eq!(jobs.response(&other).unwrap().status(), StatusCode::ACCEPTED);
-            assert!(jobs.start().is_ok());
+            assert_eq!(jobs.response(&next).unwrap().status(), StatusCode::ACCEPTED);
+            jobs.finish(&next, Ok((StatusCode::OK, json!({"text":"fresh"}))));
+            assert_eq!(jobs.response(&next).unwrap().status(), StatusCode::OK);
         });
     }
 
@@ -1354,14 +1316,14 @@ mod tests {
         assert_eq!(segments[1].speaker.as_deref(), Some("Собеседник 1"));
     }
     #[test]
-    fn real_multipart_switches_models_and_keeps_offsets() {
+    fn real_multipart_keeps_the_selected_model_and_offsets() {
         use std::io::{Read, Write};
         use std::net::TcpListener;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/transcriptions", listener.local_addr().unwrap());
         let server = std::thread::spawn(move || {
             let mut requests = Vec::new();
-            for i in 0..3 {
+            for i in 0..2 {
                 let (mut stream, _) = listener.accept().unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(5)))
@@ -1406,22 +1368,17 @@ mod tests {
             .unwrap();
         runtime.block_on(async {
             let client = reqwest::Client::new();
-            let mut model_state =
-                CloudModelState::new(settings::WHISPER_MODELS[0], settings::WHISPER_MODELS[1]);
-            let payload =
-                cloud_with_fallback(&client, &url, "test-key", b"audio bytes", &mut model_state)
-                    .await
-                    .unwrap();
+            let selected = settings::WHISPER_MODELS[0];
+            let failed = cloud_chunk(&client, &url, "test-key", selected, b"audio bytes").await;
+            assert!(failed.is_err(), "a rejected model request must surface the error");
+            // Simulate a later explicit retry: only the selected model receives either request.
+            let payload = cloud_chunk(&client, &url, "test-key", selected, b"audio bytes")
+                .await
+                .unwrap();
             let parsed = parse_segments(&payload, 900.0, Some(1));
             assert_eq!(parsed[0].0.start, 901.25);
             assert_eq!(parsed[0].0.end, 902.5);
             assert_eq!(parsed[0].0.channel, Some(1));
-            assert!(model_state.fallback.is_some());
-            assert_eq!(model_state.models, settings::WHISPER_MODELS);
-            cloud_with_fallback(&client, &url, "test-key", b"audio bytes", &mut model_state)
-                .await
-                .unwrap();
-            assert_eq!(model_state.models.len(), 2);
         });
         let requests = server.join().unwrap();
         assert!(requests
@@ -1430,8 +1387,7 @@ mod tests {
                 && request.contains("audio bytes")
                 && request.contains("timestamp_granularities[]")
                 && request.contains("verbose_json")));
-        assert!(requests[0].contains(settings::WHISPER_MODELS[0]));
-        assert!(requests[1].contains(settings::WHISPER_MODELS[1]));
-        assert!(requests[2].contains(settings::WHISPER_MODELS[1]));
+        assert_eq!(requests.len(), 2);
+        assert!(requests.iter().all(|request| request.contains(settings::WHISPER_MODELS[0])));
     }
 }

@@ -148,6 +148,7 @@ async fn call(
     }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout);
     let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(10))
         .build()
         .map_err(|_| CallError::Other)?;
@@ -282,40 +283,18 @@ async fn execute(
         return Err(format!("Unsupported analysis model: {model}"));
     }
     let requested = effective_model(settings, model);
-    let (result, timed_out) = match run_with_budget(settings, requested, msgs, temp, tokens, retry_tokens).await {
-        Err(CallError::Timeout) => (None, true),
-        Err(CallError::Unavailable(error)) => return Err(error),
-        Err(CallError::Other) => (None, false),
-        Ok(result) => (result, false),
-    };
-    if let Some(r) = result.filter(|r| !r.content.trim().is_empty()) {
-        return Ok(execution(r, requested, requested, None));
-    }
-    let fallback = if requested == PRO {
-        if settings.deepseek_api_key.trim().is_empty() {
-            QWEN
-        } else {
-            DEFAULT_MODEL
+    match run_with_budget(settings, requested, msgs, temp, tokens, retry_tokens).await {
+        Ok(Some(response)) if !response.content.trim().is_empty() => {
+            Ok(execution(response, requested, requested, None))
         }
-    } else {
-        PRO
-    };
-    let reason = if timed_out {
-        format!("{requested}: истекло время ожидания ответа")
-    } else {
-        format!("{requested} temporarily unavailable")
-    };
-    match run_with_budget(settings, fallback, msgs, temp, tokens, retry_tokens).await {
-        Ok(Some(r)) if !r.content.trim().is_empty() => {
-            Ok(execution(r, requested, fallback, Some(reason)))
+        Err(CallError::Timeout) => {
+            Err("Истекло время ожидания выбранной модели. Повторите запрос позже.".into())
         }
-        Err(CallError::Unavailable(e)) => Err(e),
-        _ => Err(
-            "Выбранная модель и резервная модель временно недоступны. Повторите анализ позже."
-                .into(),
-        ),
+        Err(CallError::Unavailable(error)) => Err(error),
+        _ => Err("Выбранная модель не вернула ответ. Повторите запрос позже.".into()),
     }
 }
+
 fn execution(r: Response, requested: &str, used: &str, fallback: Option<String>) -> ModelExecution {
     let truncated = r.finish.as_deref() == Some("length") && !r.content.trim().is_empty();
     ModelExecution {
@@ -661,10 +640,8 @@ mod tests {
                         .join(" "),
                 ),
                 None,
-                None,
                 Some("Действия".into()),
                 Some("Сохраненный отчет".into()),
-                None,
                 None,
                 Some(format!("[1] В общем, да.\n[2] {}", "слово ".repeat(501))),
                 Some("[00:03:45] Участник 1: Готово.".into()),
@@ -726,6 +703,8 @@ mod tests {
                 deepseek_api_key: String::new(),
                 analysis_reasoning: "high".into(),
             };
+            let rejected = execute(&settings, QWEN, &[], 0.3, 100, 100).await;
+            assert!(rejected.is_err(), "a rejected model request must not switch models");
             let result = report(&settings, "Исходный текст", "OneOnOne", "Short", QWEN, None)
                 .await
                 .unwrap();
@@ -790,9 +769,9 @@ mod tests {
         });
         server.join().unwrap();
         let requests: Vec<Value> = receiver.try_iter().collect();
-        assert_eq!(requests.len(), 15);
-        assert_eq!(requests[13]["messages"][0]["content"], TRANSCRIPT_CLEANUP);
-        let (_, numbered_lines) = requests[13]["messages"][1]["content"]
+        assert_eq!(requests.len(), 13);
+        assert_eq!(requests[11]["messages"][0]["content"], TRANSCRIPT_CLEANUP);
+        let (_, numbered_lines) = requests[11]["messages"][1]["content"]
             .as_str()
             .unwrap()
             .split_once("Расшифровка встречи (строка JSON):\n")
@@ -801,26 +780,26 @@ mod tests {
             serde_json::from_str::<String>(numbered_lines).unwrap(),
             "[1] вобщем да\n[2] Секунду"
         );
-        assert_eq!(requests[13]["temperature"], 0.0);
-        assert_eq!(requests[13]["max_tokens"], 16000);
-        assert_eq!(requests[13]["model"], "deepseek-flash");
-        assert_eq!(requests[13]["thinking"]["type"], "disabled");
-        assert_eq!(requests[14]["messages"][0]["content"], TRANSCRIPT_CLEANUP);
-        assert_eq!(requests[14]["model"], "deepseek/deepseek-v4.1-flash-1017");
-        assert_eq!(requests[14]["reasoning"], json!({"enabled":false}));
-        assert_eq!(requests[14]["temperature"], 0.0);
-        assert_eq!(requests[14]["max_tokens"], 16000);
+        assert_eq!(requests[11]["temperature"], 0.0);
+        assert_eq!(requests[11]["max_tokens"], 16000);
+        assert_eq!(requests[11]["model"], "deepseek-flash");
+        assert_eq!(requests[11]["thinking"]["type"], "disabled");
+        assert_eq!(requests[12]["messages"][0]["content"], TRANSCRIPT_CLEANUP);
+        assert_eq!(requests[12]["model"], "deepseek/deepseek-v4.1-flash-1017");
+        assert_eq!(requests[12]["reasoning"], json!({"enabled":false}));
+        assert_eq!(requests[12]["temperature"], 0.0);
+        assert_eq!(requests[12]["max_tokens"], 16000);
         assert_eq!(requests[0]["model"], QWEN);
         assert_eq!(requests[0]["provider"]["order"][0], "deepseek");
-        assert!(requests[0]["messages"][0]["content"]
+        assert!(requests[1]["messages"][0]["content"]
             .as_str()
             .unwrap()
             .contains(EVIDENCE));
-        assert!(requests[0]["messages"][1]["content"]
+        assert!(requests[1]["messages"][1]["content"]
             .as_str()
             .unwrap()
             .contains(ONE_ON_ONE));
-        assert_eq!(requests[1]["model"], PRO);
+        assert_eq!(requests[1]["model"], QWEN);
         assert!(requests[2]["messages"][0]["content"]
             .as_str()
             .unwrap()
