@@ -1,5 +1,6 @@
 //! Durable call recordings. Client input never supplies a filesystem path.
-use super::{rows, Store};
+use super::{columns, rows, Store};
+use crate::audio::CaptureContext;
 use rusqlite::{params, Connection, OptionalExtension, Result, TransactionBehavior};
 use serde_json::{json, Map, Value};
 use std::{
@@ -15,6 +16,7 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
         id TEXT PRIMARY KEY NOT NULL, file_relpath TEXT NOT NULL UNIQUE,
         created_at INTEGER NOT NULL DEFAULT (unixepoch()), updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
         duration_ms INTEGER NOT NULL CHECK(duration_ms >= 0), capture_partial INTEGER NOT NULL,
+        capture_channels INTEGER, system_audio_present INTEGER,
         state TEXT NOT NULL CHECK(state IN ('saved','transcribing','interrupted','failed','partial','completed','audio_missing')),
         attempt_id TEXT, attempt_no INTEGER NOT NULL DEFAULT 0, history_id INTEGER REFERENCES analysis_history(id),
         intent_json TEXT NOT NULL DEFAULT '{}', last_error_code TEXT, last_error_message TEXT);
@@ -29,7 +31,17 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
         CREATE TRIGGER IF NOT EXISTS draft_cleanup_after_delete AFTER DELETE ON recording_drafts
           BEGIN INSERT OR IGNORE INTO draft_file_cleanup(id) VALUES(OLD.id); END;
         CREATE TRIGGER IF NOT EXISTS draft_delete_with_history BEFORE DELETE ON analysis_history
-          BEGIN DELETE FROM recording_drafts WHERE history_id=OLD.id; END;")
+          BEGIN DELETE FROM recording_drafts WHERE history_id=OLD.id; END;")?;
+    let fields = columns(db, "recording_drafts")?;
+    for name in ["capture_channels", "system_audio_present"] {
+        if !fields.contains(name) {
+            db.execute(
+                &format!("ALTER TABLE recording_drafts ADD COLUMN {name} INTEGER"),
+                [],
+            )?;
+        }
+    }
+    Ok(())
 }
 fn io_error(e: io::Error) -> rusqlite::Error {
     rusqlite::Error::ToSqlConversionFailure(Box::new(e))
@@ -114,6 +126,19 @@ fn safe_intent(input: &Value) -> Result<Value> {
     }
     Ok(Value::Object(out))
 }
+fn local_context(intent: &str) -> (String, usize) {
+    let v: Value = serde_json::from_str(intent).unwrap_or_default();
+    let layout = v["speaker_layout"]
+        .as_str()
+        .filter(|s| matches!(*s, "mixed" | "rm_left_employee_right"))
+        .unwrap_or("mixed");
+    let count = v["participant_count"]
+        .as_u64()
+        .or_else(|| v["participant_count"].as_str()?.parse().ok())
+        .filter(|n| (1..=100).contains(n))
+        .unwrap_or(2);
+    (layout.to_owned(), count as usize)
+}
 impl Store {
     fn recording_dir(&self) -> Result<PathBuf> {
         let dir = self
@@ -145,6 +170,7 @@ impl Store {
         }
         Ok(dir)
     }
+    #[cfg(test)]
     pub(crate) fn save_recording_draft(
         &self,
         id: Uuid,
@@ -152,6 +178,22 @@ impl Store {
         duration_ms: u64,
         partial: bool,
     ) -> Result<()> {
+        self.save_recording_draft_with_capture(id, file, duration_ms, partial, None)
+    }
+    pub(crate) fn save_recording_draft_with_capture(
+        &self,
+        id: Uuid,
+        file: &tempfile::NamedTempFile,
+        duration_ms: u64,
+        partial: bool,
+        capture: Option<&CaptureContext>,
+    ) -> Result<()> {
+        let intent = capture
+            .map(|c| json!({"speaker_layout": c.speaker_layout, "participant_count": c.participant_count}))
+            .unwrap_or_else(|| json!({}));
+        let intent = safe_intent(&intent)?.to_string();
+        let channels = capture.map(|c| c.channels);
+        let system_audio_present = capture.map(|c| c.system_audio_present);
         let id = id.to_string();
         let duration_ms = i64::try_from(duration_ms).map_err(|_| invalid("Invalid duration"))?;
         let name = wav_name(&id)?;
@@ -167,7 +209,11 @@ impl Store {
         // No other attempt can adopt this filename: both the DB key and filesystem publish are exclusive.
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute("INSERT INTO recording_drafts(id,file_relpath,duration_ms,capture_partial,state) VALUES(?,?,?,?,'saved')",params![id,name,duration_ms,partial])?;
+        tx.execute(
+            "INSERT INTO recording_drafts(id,file_relpath,duration_ms,capture_partial,state,intent_json,capture_channels,system_audio_present)
+             VALUES(?,?,?,?,'saved',?,?,?)",
+            params![id,name,duration_ms,partial,intent,channels,system_audio_present],
+        )?;
         drop(
             staging
                 .persist_noclobber(&dst)
@@ -192,7 +238,7 @@ impl Store {
         Ok(is_regular(&path)?.then_some(path))
     }
     pub(crate) fn list_recording_drafts(&self) -> Result<Vec<Value>> {
-        let mut list=rows(&self.connect()?,"SELECT id,created_at,updated_at,duration_ms,capture_partial,state,attempt_no,history_id,intent_json,last_error_code,last_error_message FROM recording_drafts WHERE state!='completed' ORDER BY created_at DESC,rowid DESC",[])?;
+        let mut list=rows(&self.connect()?,"SELECT id,created_at,updated_at,duration_ms,capture_partial,capture_channels,system_audio_present,state,attempt_no,history_id,intent_json,last_error_code,last_error_message FROM recording_drafts WHERE state!='completed' ORDER BY created_at DESC,rowid DESC",[])?;
         for v in &mut list {
             let m = v.as_object_mut().unwrap();
             let intent = m
@@ -202,25 +248,55 @@ impl Store {
             m.insert("intent".into(), intent);
             let partial = m["capture_partial"].as_i64() == Some(1);
             m.insert("capture_partial".into(), json!(partial));
+            let signal = m["system_audio_present"].as_i64().map(|n| n == 1);
+            m.insert("system_audio_present".into(), json!(signal));
         }
         Ok(list)
+    }
+    /// Legacy saved rows have no capture context. Treat them as mixed, with
+    /// the same default participant count as an unspecified native start.
+    pub(crate) fn draft_local_context(&self, id: &str) -> Result<Option<(String, usize)>> {
+        if !uuid(id) {
+            return Ok(None);
+        }
+        let intent: Option<String> = self.connect()?.query_row(
+            "SELECT intent_json FROM recording_drafts WHERE id=? AND state NOT IN ('completed','audio_missing')",
+            [id],
+            |r| r.get(0),
+        ).optional()?;
+        Ok(intent.map(|intent| local_context(&intent)))
     }
     pub(crate) fn begin_draft_attempt(&self, id: &str, intent: &Value) -> Result<Option<String>> {
         if !uuid(id) {
             return Ok(None);
         }
-        let intent = safe_intent(intent)?.to_string();
+        let mut intent = safe_intent(intent)?;
         let a = Uuid::new_v4().to_string();
         let name = wav_name(id)?;
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let row:Option<String>=tx.query_row("SELECT file_relpath FROM recording_drafts WHERE id=? AND state IN ('saved','failed','interrupted','partial')",[id],|r|r.get(0)).optional()?;
-        let Some(rel) = row else { return Ok(None) };
+        let row:Option<(String,String)>=tx.query_row("SELECT file_relpath,intent_json FROM recording_drafts WHERE id=? AND state IN ('saved','failed','interrupted','partial')",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+        let Some((rel, previous_intent)) = row else {
+            return Ok(None);
+        };
         if rel != name || !is_regular(&self.recording_dir()?.join(&name))? {
             tx.execute("UPDATE recording_drafts SET state='audio_missing',updated_at=unixepoch(),last_error_code='audio_missing',last_error_message='Аудиофайл не найден.' WHERE id=?",[id])?;
             tx.commit()?;
             return Ok(None);
         }
+        // A restart inherits only the local capture defaults when a field is
+        // missing. Never inherit provider consent or other execution options here.
+        let (layout, count) = local_context(&previous_intent);
+        let object = intent
+            .as_object_mut()
+            .expect("safe_intent returns an object");
+        object
+            .entry("speaker_layout")
+            .or_insert_with(|| json!(layout));
+        object
+            .entry("participant_count")
+            .or_insert_with(|| json!(count));
+        let intent = intent.to_string();
         let changed=tx.execute("UPDATE recording_drafts SET state='transcribing',attempt_id=?,attempt_no=attempt_no+1,intent_json=?,last_error_code=NULL,last_error_message=NULL,updated_at=unixepoch() WHERE id=? AND state IN ('saved','failed','interrupted','partial')",params![a,intent,id])?;
         tx.commit()?;
         Ok((changed == 1).then_some(a))
@@ -500,13 +576,74 @@ mod tests {
         reopened.recover_recording_drafts().unwrap();
         let r = row(&reopened, &id);
         assert_eq!(r["state"], "interrupted");
-        assert_eq!(r["intent"], json!({"transcription_mode":"local"}));
+        assert_eq!(
+            r["intent"],
+            json!({"transcription_mode":"local","speaker_layout":"mixed","participant_count":2})
+        );
         assert_eq!(r["duration_ms"], 121);
         assert_eq!(r["capture_partial"], true);
         assert_eq!(r["attempt_no"], 1);
         assert!(path.exists());
         assert!(r.get("file_relpath").is_none());
     }
+    #[test]
+    fn legacy_draft_schema_migrates_with_safe_local_default() {
+        let (_d, s) = setup();
+        let id = capture(&s);
+        s.connect()
+            .unwrap()
+            .execute_batch(
+                "ALTER TABLE recording_drafts DROP COLUMN capture_channels;
+             ALTER TABLE recording_drafts DROP COLUMN system_audio_present;",
+            )
+            .unwrap();
+        s.init().unwrap();
+        s.init().unwrap();
+        assert_eq!(
+            s.draft_local_context(&id).unwrap(),
+            Some(("mixed".into(), 2))
+        );
+        let r = row(&s, &id);
+        assert!(r["capture_channels"].is_null());
+        assert!(r["system_audio_present"].is_null());
+    }
+
+    #[test]
+    fn retry_merges_only_missing_local_capture_options() {
+        let (_d, s) = setup();
+        let id = Uuid::new_v4();
+        let ctx = CaptureContext {
+            channels: 2,
+            system_audio_present: true,
+            participant_count: 6,
+            speaker_layout: "rm_left_employee_right",
+        };
+        s.save_recording_draft_with_capture(id, &wav(), 1, false, Some(&ctx))
+            .unwrap();
+        let id = id.to_string();
+        let first = s
+            .begin_draft_attempt(&id, &json!({"transcription_mode":"cloud","consent":true}))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            row(&s, &id)["intent"],
+            json!({"transcription_mode":"cloud","speaker_layout":"rm_left_employee_right","participant_count":6})
+        );
+        assert!(s.fail_draft_attempt(&id, &first, "timeout").unwrap());
+        s.begin_draft_attempt(&id, &json!({"speaker_layout":"mixed"}))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            row(&s, &id)["intent"],
+            json!({"speaker_layout":"mixed","participant_count":6})
+        );
+        assert_eq!(
+            s.draft_local_context(&id).unwrap(),
+            Some(("mixed".into(), 6))
+        );
+        assert_eq!(row(&s, &id)["system_audio_present"], true);
+    }
+
     #[test]
     fn simultaneous_start_and_late_error_are_fenced() {
         let (_d, s) = setup();

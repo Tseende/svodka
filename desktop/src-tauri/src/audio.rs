@@ -30,6 +30,7 @@ type FinishedRecording = (uuid::Uuid, Arc<tempfile::NamedTempFile>);
 
 struct Session {
     meeting: bool,
+    call_preferences: CallPreferences,
     stop: mpsc::Sender<()>,
     thread: thread::JoinHandle<Result<Recorded, String>>,
     clock: SharedCaptureClock,
@@ -93,10 +94,62 @@ impl CaptureClock {
         }
     }
 }
+const DEFAULT_CALL_PARTICIPANTS: u16 = 2;
+const MIXED_LAYOUT: &str = "mixed";
+const SEPARATE_LAYOUT: &str = "rm_left_employee_right";
+
+struct CallPreferences {
+    participant_count: u16,
+    layout: Option<&'static str>,
+}
+
+impl CallPreferences {
+    fn new(participant_count: Option<i64>, layout: Option<&str>) -> Self {
+        Self {
+            participant_count: participant_count
+                .filter(|n| (1..=100).contains(n))
+                .map_or(DEFAULT_CALL_PARTICIPANTS, |n| n as u16),
+            layout: match layout {
+                Some(MIXED_LAYOUT) => Some(MIXED_LAYOUT),
+                Some(SEPARATE_LAYOUT) => Some(SEPARATE_LAYOUT),
+                _ => None,
+            },
+        }
+    }
+
+    fn capture_context(self, channels: u16, system_audio_present: bool) -> CaptureContext {
+        let speaker_layout = if channels < 2 {
+            MIXED_LAYOUT
+        } else {
+            self.layout
+                .unwrap_or(if system_audio_present || self.participant_count >= 3 {
+                    SEPARATE_LAYOUT
+                } else {
+                    MIXED_LAYOUT
+                })
+        };
+        CaptureContext {
+            channels,
+            system_audio_present,
+            participant_count: self.participant_count,
+            speaker_layout,
+        }
+    }
+}
+
+pub(crate) struct CaptureContext {
+    pub(crate) channels: u16,
+    pub(crate) system_audio_present: bool,
+    pub(crate) participant_count: u16,
+    pub(crate) speaker_layout: &'static str,
+}
+
 struct Recorded {
     file: tempfile::NamedTempFile,
     duration_ms: u64,
     partial: bool,
+    channels: u16,
+    system_audio_present: bool,
 }
 #[derive(Serialize)]
 pub struct Devices {
@@ -119,6 +172,8 @@ pub struct RecordingResult {
     recording_id: String,
     duration_ms: u64,
     partial: bool,
+    capture_channels: u16,
+    system_audio_present: bool,
 }
 
 impl AudioState {
@@ -216,16 +271,22 @@ pub async fn start_recording(
     state: tauri::State<'_, AudioState>,
     mode: String,
     device: Option<String>,
+    participant_count: Option<i64>,
+    speaker_layout: Option<String>,
 ) -> Result<RecordingStarted, String> {
     let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || start_recording_blocking(&state, mode, device))
-        .await
-        .map_err(|e| e.to_string())?
+    let preferences = CallPreferences::new(participant_count, speaker_layout.as_deref());
+    tauri::async_runtime::spawn_blocking(move || {
+        start_recording_blocking(&state, mode, device, preferences)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 fn start_recording_blocking(
     state: &AudioState,
     mode: String,
     device: Option<String>,
+    call_preferences: CallPreferences,
 ) -> Result<RecordingStarted, String> {
     if mode != "dictation" && mode != "meeting" {
         return Err("Unknown recording mode".into());
@@ -248,6 +309,7 @@ fn start_recording_blocking(
         Ok(Ok((system_capture, clock))) => {
             inner.active = Some(Session {
                 meeting,
+                call_preferences,
                 stop: stop_tx,
                 thread: handle,
                 clock,
@@ -320,21 +382,28 @@ fn stop_recording_blocking(state: &AudioState) -> Result<RecordingResult, String
     let result = captured
         .map_err(|_| "Recording thread failed".to_owned())
         .and_then(|r| r)
-        .and_then(|recorded| finish_capture(state, session.meeting, recorded));
+        .and_then(|recorded| {
+            finish_capture(
+                state,
+                session.meeting.then_some(session.call_preferences),
+                recorded,
+            )
+        });
     state.0.inner.lock().map_err(|e| e.to_string())?.finalizing = false;
     result
 }
 fn finish_capture(
     state: &AudioState,
-    meeting: bool,
+    call_preferences: Option<CallPreferences>,
     recorded: Recorded,
 ) -> Result<RecordingResult, String> {
     let id = uuid::Uuid::new_v4();
-    if meeting {
+    if let Some(preferences) = call_preferences {
+        let context = preferences.capture_context(recorded.channels, recorded.system_audio_present);
         let store = state
             .draft_store()?
             .ok_or("Хранилище записей недоступно.")?;
-        store.save_recording_draft(id, &recorded.file, recorded.duration_ms, recorded.partial)
+        store.save_recording_draft_with_capture(id, &recorded.file, recorded.duration_ms, recorded.partial, Some(&context))
             .map_err(|_| "Не удалось сохранить запись на диске. Проверьте свободное место и доступ к каталогу приложения.".to_owned())?;
     } else {
         state
@@ -348,6 +417,8 @@ fn finish_capture(
         recording_id: id.to_string(),
         duration_ms: recorded.duration_ms,
         partial: recorded.partial,
+        capture_channels: recorded.channels,
+        system_audio_present: recorded.system_audio_present,
     })
 }
 pub fn finished_recording(
@@ -866,6 +937,7 @@ fn capture_inner(
     let mut mb = [0u8; 8192];
     let mut sb = [0u8; 8192];
     let mut remaining = frames as usize;
+    let mut system_signal = SystemSignal::default();
     while remaining > 0 {
         let count = remaining.min(mb.len() / 2);
         mb.fill(0);
@@ -878,7 +950,9 @@ fn capture_inner(
         for i in 0..count {
             samples.write_sample(i16::from_le_bytes([mb[i * 2], mb[i * 2 + 1]]));
             if meeting {
-                samples.write_sample(i16::from_le_bytes([sb[i * 2], sb[i * 2 + 1]]));
+                let sample = i16::from_le_bytes([sb[i * 2], sb[i * 2 + 1]]);
+                system_signal.push(sample);
+                samples.write_sample(sample);
             }
         }
         samples.flush().map_err(|e| e.to_string())?;
@@ -889,7 +963,49 @@ fn capture_inner(
         file,
         duration_ms: frames * 1000 / 48000,
         partial,
+        channels,
+        system_audio_present: system_signal.has_signal(),
     })
+}
+
+/// Same 100 ms RMS rule used by call review, calculated while assembling WAV
+/// so a durable stop does not depend on the webview reading the file afterwards.
+#[derive(Default)]
+struct SystemSignal {
+    square_sum: u64,
+    frames: u32,
+    windows: u32,
+    active: u32,
+}
+
+impl SystemSignal {
+    fn push(&mut self, sample: i16) {
+        if self.active >= 2 {
+            return;
+        }
+        let sample = i64::from(sample);
+        self.square_sum += (sample * sample) as u64;
+        self.frames += 1;
+        if self.frames == 4_800 {
+            self.finish_window();
+        }
+    }
+    fn finish_window(&mut self) {
+        if self.frames == 0 {
+            return;
+        }
+        // Equivalent to sqrt(mean(sample^2)) / 32768 >= 0.003.
+        if self.square_sum as f64 >= f64::from(self.frames) * (32768.0_f64 * 0.003).powi(2) {
+            self.active += 1;
+        }
+        self.windows += 1;
+        self.square_sum = 0;
+        self.frames = 0;
+    }
+    fn has_signal(mut self) -> bool {
+        self.finish_window();
+        self.windows > 0 && self.active >= self.windows.min(2)
+    }
 }
 
 fn read_track(file: &mut std::fs::File, buffer: &mut [u8]) -> Result<(), String> {
@@ -1053,9 +1169,14 @@ mod tests {
         let state = AudioState::default();
         assert!(!dictation_enabled(&state));
         assert_eq!(
-            start_recording_blocking(&state, "dictation".into(), None)
-                .err()
-                .as_deref(),
+            start_recording_blocking(
+                &state,
+                "dictation".into(),
+                None,
+                CallPreferences::new(None, None)
+            )
+            .err()
+            .as_deref(),
             Some("Диктовка выключена.")
         );
         assert!(configure_dictation(&state, true, || Err("Shortcut unavailable".into())).is_err());
@@ -1088,6 +1209,7 @@ mod tests {
         let (finish, release) = mpsc::channel();
         state.0.inner.lock().unwrap().active = Some(Session {
             meeting: true,
+            call_preferences: CallPreferences::new(None, None),
             stop,
             clock: Arc::new(Mutex::new(CaptureClock::new(Instant::now()))),
             thread: thread::spawn(move || {
@@ -1102,7 +1224,13 @@ mod tests {
             pending.recv().unwrap();
             let finalizing = state.0.inner.try_lock().map(|inner| inner.finalizing);
             let start_blocked = finalizing.as_ref().is_ok_and(|value| *value)
-                && start_recording_blocking(&state, "meeting".into(), None).is_err();
+                && start_recording_blocking(
+                    &state,
+                    "meeting".into(),
+                    None,
+                    CallPreferences::new(None, None),
+                )
+                .is_err();
             let update_blocked = begin_update(&state).is_err();
             finish.send(()).unwrap();
             assert!(start_blocked && update_blocked);
@@ -1136,16 +1264,21 @@ mod tests {
                 file,
                 duration_ms: 17,
                 partial: false,
+                channels: 2,
+                system_audio_present: true,
             }
         };
-        assert!(finish_capture(&state, true, recording()).is_err());
+        assert!(
+            finish_capture(&state, Some(CallPreferences::new(None, None)), recording()).is_err()
+        );
         state.set_draft_store(store.clone()).unwrap();
-        let dictation = finish_capture(&state, false, recording()).unwrap();
+        let dictation = finish_capture(&state, None, recording()).unwrap();
         assert!(finished_recording(&state, &dictation.recording_id)
             .unwrap()
             .is_some());
         assert!(store.list_recording_drafts().unwrap().is_empty());
-        let call = finish_capture(&state, true, recording()).unwrap();
+        let call =
+            finish_capture(&state, Some(CallPreferences::new(None, None)), recording()).unwrap();
         assert!(finished_recording(&state, &call.recording_id)
             .unwrap()
             .is_none());
@@ -1156,6 +1289,122 @@ mod tests {
             Some(true)
         );
         assert_eq!(std::fs::read(copy).unwrap(), b"synthetic-only");
+    }
+
+    #[test]
+    fn stopped_call_preserves_local_context_before_first_job_across_restart() {
+        let state = AudioState::default();
+        let data = tempfile::tempdir().unwrap();
+        let db_path = data.path().join("test.db");
+        let store = Arc::new(crate::store::Store::new(&db_path));
+        store.init().unwrap();
+        state.set_draft_store(store).unwrap();
+
+        // Simulate native capture, including join and the same stop command used
+        // by the UI. No upload job or audio-read from the webview is involved.
+        let (stop, stopped) = mpsc::channel();
+        state.0.inner.lock().unwrap().active = Some(Session {
+            meeting: true,
+            call_preferences: CallPreferences::new(Some(5), None),
+            stop,
+            clock: Arc::new(Mutex::new(CaptureClock::new(Instant::now()))),
+            thread: thread::spawn(move || {
+                stopped.recv().unwrap();
+                let file = tempfile::NamedTempFile::new().unwrap();
+                let mut writer = hound::WavWriter::new(
+                    file.as_file(),
+                    hound::WavSpec {
+                        channels: 2,
+                        sample_rate: 48_000,
+                        bits_per_sample: 16,
+                        sample_format: hound::SampleFormat::Int,
+                    },
+                )
+                .unwrap();
+                writer.write_sample(10_i16).unwrap();
+                writer.write_sample(0_i16).unwrap();
+                writer.finalize().unwrap();
+                Ok(Recorded {
+                    file,
+                    duration_ms: 1,
+                    partial: true,
+                    channels: 2,
+                    system_audio_present: false,
+                })
+            }),
+        });
+
+        let result = stop_recording_blocking(&state).unwrap();
+        assert_eq!(result.capture_channels, 2);
+        assert!(!result.system_audio_present);
+        assert!(result.partial);
+        drop(state);
+        let reopened = crate::store::Store::new(db_path);
+        reopened.init().unwrap();
+        reopened.recover_recording_drafts().unwrap();
+        let drafts = reopened.list_recording_drafts().unwrap();
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0]["state"], "saved");
+        assert_eq!(drafts[0]["attempt_no"], 0);
+        assert_eq!(drafts[0]["capture_partial"], true);
+        assert_eq!(drafts[0]["capture_channels"], 2);
+        assert_eq!(drafts[0]["system_audio_present"], false);
+        assert_eq!(
+            drafts[0]["intent"],
+            serde_json::json!({"speaker_layout":"rm_left_employee_right", "participant_count":5})
+        );
+        assert_eq!(
+            reopened.draft_local_context(&result.recording_id).unwrap(),
+            Some((SEPARATE_LAYOUT.into(), 5))
+        );
+        let file = reopened
+            .draft_audio_path(&result.recording_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(hound::WavReader::open(file).unwrap().spec().channels, 2);
+    }
+
+    #[test]
+    fn system_signal_matches_review_threshold_and_ignores_padding_or_single_spikes() {
+        let mut silence = SystemSignal::default();
+        for n in 0..9600 {
+            silence.push(if n == 4 { 1000 } else { 0 });
+        }
+        assert!(!silence.has_signal());
+        let mut one_window = SystemSignal::default();
+        for n in 0..9600 {
+            one_window.push(if n < 4800 { 200 } else { 0 });
+        }
+        assert!(!one_window.has_signal());
+        let mut two_windows = SystemSignal::default();
+        for _ in 0..9600 {
+            two_windows.push(-200);
+        }
+        assert!(two_windows.has_signal());
+        assert_eq!(
+            CallPreferences::new(Some(0), Some("invalid"))
+                .capture_context(2, false)
+                .speaker_layout,
+            MIXED_LAYOUT
+        );
+        assert_eq!(
+            CallPreferences::new(Some(101), None)
+                .capture_context(2, true)
+                .participant_count,
+            2
+        );
+        assert_eq!(
+            CallPreferences::new(Some(2), Some("mixed"))
+                .capture_context(2, true)
+                .speaker_layout,
+            MIXED_LAYOUT
+        );
+        assert_eq!(
+            CallPreferences::new(Some(5), Some(SEPARATE_LAYOUT))
+                .capture_context(1, false)
+                .speaker_layout,
+            MIXED_LAYOUT
+        );
     }
 
     #[test]
