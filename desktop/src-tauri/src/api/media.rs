@@ -181,9 +181,14 @@ pub(super) async fn analyze_audio(
     form: Multipart,
 ) -> ApiResult<Response> {
     let (fields, upload) = read_audio_upload(form).await?;
-    analyze_uploaded_audio(state, fields, upload, None, None)
+    let (send, recv) = tokio::sync::oneshot::channel();
+    // Legacy synchronous callers use the same physical capacity, deadline and durable
+    // checkpoint as polling clients. Disconnecting does not drop a pending report.
+    let _accepted = tokio::spawn(start_job_inner(state, fields, upload, None, Some(send)))
         .await
-        .map(|(status, body)| (status, Json(body)).into_response())
+        .map_err(ApiError::internal)??;
+    let (status, body) = recv.await.map_err(ApiError::internal)??;
+    Ok((status, Json(body)).into_response())
 }
 
 pub(super) async fn start_audio_job(
@@ -215,17 +220,25 @@ pub(super) async fn start_recording_job(
     }
     fields.insert("source_kind".into(), "call_recording".into());
     let for_path = id.clone();
-    let path = state
+    let (path, local_context) = state
         .database(move |db| {
             let path = db.draft_audio_path(&for_path)?;
-            // Also detect a managed WAV removed after startup. Do not recover active jobs.
             if path.is_none() {
                 db.mark_missing_draft_audio(&for_path)?;
             }
-            Ok(path)
+            Ok((path, db.draft_local_context(&for_path)?))
         })
-        .await?
+        .await?;
+    let path = path
         .ok_or_else(|| ApiError::not_found("Аудиозапись недоступна или её текст уже сохранён."))?;
+    // Only the two local recording characteristics may be inherited. A previous
+    // transcription mode, cloud action or consent can never be restored here.
+    if let Some((layout, count)) = local_context {
+        fields.entry("speaker_layout".into()).or_insert(layout);
+        fields
+            .entry("participant_count".into())
+            .or_insert_with(|| count.to_string());
+    }
     start_job(
         state,
         fields,
@@ -252,7 +265,7 @@ async fn start_job(
     draft: Option<String>,
 ) -> ApiResult<Queued> {
     // Losing the HTTP caller while SQLite is reserving a draft must not strand that reservation.
-    tokio::spawn(start_job_inner(state, fields, upload, draft))
+    tokio::spawn(start_job_inner(state, fields, upload, draft, None))
         .await
         .map_err(ApiError::internal)?
 }
@@ -261,6 +274,7 @@ async fn start_job_inner(
     fields: Fields,
     upload: Upload,
     draft: Option<String>,
+    completion: Option<tokio::sync::oneshot::Sender<AudioResult>>,
 ) -> ApiResult<Queued> {
     if let Some(model) = fields.get("analysis_model") {
         state.settings.config()?.model(Some(model))?;
@@ -328,6 +342,11 @@ async fn start_job_inner(
                 .is_err()
             {
                 log::warn!("Failed to persist a terminal audio-job state");
+            }
+        }
+        if let Some(send) = completion {
+            if !send.is_closed() {
+                let _ = send.send(res.clone());
             }
         }
         jobs.finish(&worker_id, res);
@@ -659,8 +678,21 @@ async fn analyze_uploaded_audio(
             .max()
             .map_or(0, |max| max + 1)
     });
+    let capture_partial = if let Some((id, attempt)) = draft.clone() {
+        state
+            .database(move |db| db.draft_capture_partial(&id, &attempt))
+            .await?
+    } else {
+        None
+    };
+    if capture_partial == Some(true) {
+        warnings.push(
+            "Запись созвона завершилась досрочно. Часть разговора могла не попасть в аудиофайл."
+                .into(),
+        );
+    }
     let metadata = json!({
-        "transcription_partial":result.partial, "original_filename":upload.name, "transcription_requested_mode":mode,
+        "transcription_partial":result.partial, "capture_partial":capture_partial, "original_filename":upload.name, "transcription_requested_mode":mode,
         "transcription_used_mode":result.used_mode, "transcription_engine":result.engine,
         "transcription_elapsed_seconds":(start.elapsed().as_secs_f64()*1000.0).round()/1000.0,
         "transcription_cost_usd":result.cost, "transcription_fallback_reason":result.fallback,

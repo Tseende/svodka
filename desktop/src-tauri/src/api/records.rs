@@ -169,6 +169,28 @@ async fn save(State(state): State<AppState>, form: Multipart) -> ApiResult<Json<
         };
         row.insert(name.clone(), item);
     }
+    // Older clients may save a text report in a separate request. A route is
+    // diagnostic metadata, not permission. Never trust a client-supplied URL,
+    // revision or secret; keep unknown provenance NULL instead of fabricating it.
+    row.remove("report_route");
+    row.remove("cleanup_route");
+    row.remove("capture_partial");
+    if !report_empty {
+        if let (Some(model), Some(receipt)) = (
+            fields.get("analysis_model_used"),
+            fields
+                .get("text_route")
+                .and_then(|v| serde_json::from_str::<Value>(v).ok()),
+        ) {
+            let config = state.settings.config()?;
+            if let Ok(route) = providers::resolve_route(&config.provider, model) {
+                let canonical = json!(route);
+                if canonical == receipt {
+                    row.insert("report_route".into(), canonical);
+                }
+            }
+        }
+    }
     if let Some(id) = transcript_id {
         let updated = state
             .database(move |db| db.attach_report(id, &Value::Object(row)))
@@ -460,8 +482,14 @@ async fn variant(
         Some(_) => return Err(ApiError::bad_request("Invalid variant type")),
         None => return Err(ApiError::invalid("variant_type is required")),
     };
-    let record = analysis(&app, id).await?;
-    if !flag(&fields, "force")? {
+    let force = flag(&fields, "force")?;
+    let cache_only = flag(&fields, "cache_only")?;
+    if force && cache_only {
+        return Err(ApiError::bad_request(
+            "Нельзя одновременно запросить кэш и создать новый вариант.",
+        ));
+    }
+    if !force {
         if let Some(cached) = app
             .database(move |db| db.get_variant(id, kind, Some(VARIANT_PROMPT_VERSION)))
             .await?
@@ -472,8 +500,16 @@ async fn variant(
         }
     }
 
+    let confirmed = fields
+        .get("confirmed_text_route")
+        .and_then(|r| serde_json::from_str(r).ok());
+    if cache_only || confirmed.is_none() {
+        return Err(ApiError::route_confirmation());
+    }
     let config = app.settings.config()?;
     let model = config.model(None)?;
+    super::require_text_route(&config, &model, confirmed.as_ref())?;
+    let record = analysis(&app, id).await?;
     let result = providers::variant(
         &config.provider,
         kind,
@@ -510,18 +546,19 @@ async fn chat(
     Path(id): Path<i64>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
-    let record = analysis(&app, id).await?;
     let message = body["message"]
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| ApiError::invalid("Сообщение не может быть пустым"))?
         .to_owned();
+    let config = app.settings.config()?;
+    let model = config.model(Some(&config.chat_model))?;
+    super::require_text_route(&config, &model, body.get("confirmed_text_route"))?;
+    let record = analysis(&app, id).await?;
     let recent = app.database(move |db| db.get_chat_history(id, 18)).await?;
     let history: Vec<ChatMessage> =
         serde_json::from_value(json!(recent)).map_err(ApiError::internal)?;
-    let config = app.settings.config()?;
-    let model = config.model(Some(&config.chat_model))?;
     let response = providers::chat(
         &config.provider,
         record["transcription"].as_str(),

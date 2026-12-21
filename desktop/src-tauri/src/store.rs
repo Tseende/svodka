@@ -53,6 +53,7 @@ const HISTORY: &[&str] = &[
     "report_route",
     "cleanup_route",
     "transcript_warnings",
+    "capture_partial",
 ];
 
 pub(crate) fn is_v4_template(id: i64) -> bool {
@@ -106,6 +107,7 @@ impl Store {
                     "report_word_count"
                     | "report_was_compressed"
                     | "report_was_truncated"
+                    | "capture_partial"
                     | "transcription_partial"
                     | "diarization_speakers" => "INTEGER",
                     _ => "TEXT",
@@ -272,7 +274,7 @@ impl Store {
                 needle,
             )
         };
-        rows(&conn, &format!("SELECT id,timestamp,analysis_type,analysis_type_label,length_mode,title,substr(coalesce(nullif(analysis_result,''),transcription),1,200) AS preview,analysis_result='' AS transcription_only,model_used,original_filename,transcription_requested_mode,transcription_partial,transcription_used_mode,transcription_engine,transcription_elapsed_seconds,transcription_cost_usd,transcription_fallback_reason,analysis_model_requested,analysis_model_used,analysis_model_fallback_reason,speaker_attribution,diarization_status,diarization_failure_reason,diarization_model,diarization_speakers,diarization_elapsed_seconds,diarization_backend,gigaam_backend,transcription_models_used,report_word_count,report_was_compressed,report_was_truncated,report_status,report_error_code,report_error_message,report_route,cleanup_route FROM analysis_history WHERE {filter} ORDER BY id DESC LIMIT ?2 OFFSET ?3"), params![needle,limit,offset])
+        rows(&conn, &format!("SELECT id,timestamp,analysis_type,analysis_type_label,length_mode,title,substr(coalesce(nullif(analysis_result,''),transcription),1,200) AS preview,analysis_result='' AS transcription_only,model_used,original_filename,transcription_requested_mode,transcription_partial,transcription_used_mode,transcription_engine,transcription_elapsed_seconds,transcription_cost_usd,transcription_fallback_reason,analysis_model_requested,analysis_model_used,analysis_model_fallback_reason,speaker_attribution,diarization_status,diarization_failure_reason,diarization_model,diarization_speakers,diarization_elapsed_seconds,diarization_backend,gigaam_backend,transcription_models_used,report_word_count,report_was_compressed,report_was_truncated,report_status,report_error_code,report_error_message,report_route,cleanup_route,capture_partial FROM analysis_history WHERE {filter} ORDER BY id DESC LIMIT ?2 OFFSET ?3"), params![needle,limit,offset])
     }
     pub fn get_analysis(&self, id: i64) -> rusqlite::Result<Option<Value>> {
         one(
@@ -319,9 +321,7 @@ impl Store {
                     }
                     .into(),
                 ),
-                "report_error_code" | "report_error_message" | "report_route" | "cleanup_route" => {
-                    SqlValue::Null
-                }
+                "report_error_code" | "report_error_message" | "cleanup_route" => SqlValue::Null,
                 "timestamp" => SqlValue::Text(timestamp.clone()),
                 "report_was_compressed" | "report_was_truncated" => SqlValue::Integer(
                     data.get(*c)
@@ -365,7 +365,7 @@ impl Store {
             "UPDATE analysis_history SET report_status='ready', report_error_message=NULL, report_error_code=NULL,analysis_result=?1, analysis_type=?2, length_mode=?3,
                 model_used=?4, analysis_type_label=?5, analysis_model_requested=?6,
                 analysis_model_used=?7, analysis_model_fallback_reason=?8,
-                report_word_count=?9, report_was_compressed=?10, report_was_truncated=?11
+                report_word_count=?9, report_was_compressed=?10, report_was_truncated=?11, report_route=?13
              WHERE id=?12 AND COALESCE(report_status,'not_requested')!='pending' AND analysis_result='' AND length(trim(transcription))>0",
             params![
                 sql_value(&data["analysis_result"]), sql_value(&data["analysis_type"]),
@@ -374,7 +374,7 @@ impl Store {
                 sql_value(&data["analysis_model_used"]), sql_value(&data["analysis_model_fallback_reason"]),
                 sql_value(&data["report_word_count"]),
                 data["report_was_compressed"].as_bool().unwrap_or(false),
-                data["report_was_truncated"].as_bool().unwrap_or(false), id,
+                data["report_was_truncated"].as_bool().unwrap_or(false), id, sql_value(&data["report_route"]),
             ],
         )?;
         Ok(updated == 1)

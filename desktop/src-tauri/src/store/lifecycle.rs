@@ -2,6 +2,13 @@ use super::*;
 use rusqlite::TransactionBehavior::Immediate;
 
 impl Store {
+    pub(crate) fn draft_capture_partial(
+        &self,
+        id: &str,
+        attempt: &str,
+    ) -> rusqlite::Result<Option<bool>> {
+        self.connect()?.query_row("SELECT capture_partial FROM recording_drafts WHERE id=? AND attempt_id=? AND state='transcribing'",params![id,attempt],|r|r.get(0)).optional()
+    }
     pub(crate) fn mark_missing_draft_audio(&self, id: &str) -> rusqlite::Result<()> {
         // Based on a validated draft lookup, never a path submitted by a caller.
         self.connect()?.execute("UPDATE recording_drafts SET state='audio_missing',updated_at=unixepoch(),last_error_code='audio_missing',last_error_message='Аудиофайл не найден.' WHERE id=? AND state IN ('saved','partial','failed','interrupted')",[id])?;
@@ -181,5 +188,31 @@ mod tests {
         assert!(s.begin_draft_attempt(&id, &json!({})).unwrap().is_none());
         assert_eq!(s.search_transcripts("уникальный", 10, 0).unwrap().len(), 1);
         assert_eq!(s.search_transcripts("принятый", 10, 0).unwrap().len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod old_schema {
+    use super::*;
+    #[test]
+    fn legacy_rows_are_classified_without_guessing_completeness() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE analysis_history (id INTEGER PRIMARY KEY AUTOINCREMENT,timestamp TEXT NOT NULL,analysis_type TEXT NOT NULL,length_mode TEXT NOT NULL,transcription TEXT,analysis_result TEXT NOT NULL,model_used TEXT,original_filename TEXT);
+          INSERT INTO analysis_history(timestamp,analysis_type,length_mode,transcription,analysis_result) VALUES ('before','Arbitrary','Medium','старый текст',''),('before','Arbitrary','Medium','другой текст','готовый отчёт');").unwrap();
+        drop(db);
+        let s = Store::new(path);
+        s.init().unwrap();
+        s.recover_reports().unwrap();
+        s.init().unwrap();
+        let text = s.get_analysis(1).unwrap().unwrap();
+        let report = s.get_analysis(2).unwrap().unwrap();
+        assert_eq!(text["report_status"], "not_requested");
+        assert_eq!(report["report_status"], "ready");
+        assert_eq!(report["analysis_result"], "готовый отчёт");
+        assert!(text["transcription_partial"].is_null());
+        assert!(report["transcription_partial"].is_null());
+        assert_eq!(s.search_transcripts("старый", 5, 0).unwrap().len(), 1);
     }
 }

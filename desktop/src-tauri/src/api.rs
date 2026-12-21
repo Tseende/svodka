@@ -28,7 +28,12 @@ type Fields = HashMap<String, String>;
 #[derive(Clone, Debug)]
 struct ApiError(StatusCode, String);
 
+const CONFIRM_ROUTE:&str="Подключение не подтверждено или изменилось. Проверьте получателя и подтвердите отправку ещё раз.";
 impl ApiError {
+    fn route_confirmation() -> Self {
+        Self(StatusCode::CONFLICT, CONFIRM_ROUTE.into())
+    }
+
     fn internal(error: impl std::fmt::Display) -> Self {
         log::error!("Backend operation failed: {error}");
         Self(
@@ -56,7 +61,12 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.0, Json(json!({"detail": self.1}))).into_response()
+        let body = if self.0 == StatusCode::CONFLICT && self.1 == CONFIRM_ROUTE {
+            json!({"code":"text_route_confirmation_required","detail":self.1})
+        } else {
+            json!({"detail":self.1})
+        };
+        (self.0, Json(body)).into_response()
     }
 }
 
@@ -486,9 +496,12 @@ fn require_text_route(
     model: &str,
     confirmed: Option<&Value>,
 ) -> ApiResult<providers::TextRoute> {
+    if confirmed.is_none() {
+        return Err(ApiError::route_confirmation());
+    }
     let route = providers::resolve_route(&config.provider, model).map_err(ApiError::bad_request)?;
     if confirmed != Some(&json!(&route)) {
-        return Err(ApiError(StatusCode::CONFLICT,"Подключение не подтверждено или изменилось. Проверьте получателя и подтвердите отправку ещё раз.".into()));
+        return Err(ApiError::route_confirmation());
     }
     Ok(route)
 }
@@ -537,6 +550,10 @@ impl ReportRequest {
         .find(|mode| allowed.contains(mode))
         .filter(|mode| *mode != "Standard")
         .unwrap_or("Medium");
+        let model = config.model(fields.get("analysis_model").map(String::as_str))?;
+        if model != config.analysis_model {
+            return Err(ApiError::route_confirmation());
+        }
         Ok(Self {
             number_transcript_lines: template["id"]
                 .as_i64()
@@ -545,7 +562,7 @@ impl ReportRequest {
             length: length.into(),
             label: template["name"].as_str().map(str::to_owned),
             prompt: template["prompt"].as_str().map(str::to_owned),
-            model: config.model(fields.get("analysis_model").map(String::as_str))?,
+            model,
         })
     }
 
@@ -637,6 +654,10 @@ async fn analyze_text(State(state): State<AppState>, form: Multipart) -> ApiResu
     }
     let config = state.settings.config()?;
     let request = ReportRequest::from_fields(&state, &fields, &config).await?;
+    let confirmed = fields
+        .get("confirmed_text_route")
+        .and_then(|r| serde_json::from_str(r).ok());
+    require_text_route(&config, &request.model, confirmed.as_ref())?;
     let result = request.execute(&config, text).await?;
     Ok(Json(json!({
         "status":"success","analysis":result.content,"source_text":text,
