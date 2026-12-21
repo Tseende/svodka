@@ -50,10 +50,12 @@
                 </div>
                 <div class="recent-scroll">
                     <section id="recoveryShelf" aria-labelledby="recoveryTitle" hidden>
-                        <h3 id="recoveryTitle" class="history-hits-label">Незавершённые записи</h3>
+                        <div class="recovery-heading">
+                            <h3 id="recoveryTitle">Незавершённые записи</h3>
+                            <button type="button" class="icon-button" id="refreshDrafts" title="Обновить список" aria-label="Обновить список записей"><svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg></button>
+                        </div>
                         <div id="recoveryDrafts"></div>
                         <p id="recoveryStatus" role="status" class="history-empty" hidden></p>
-                        <button type="button" class="btn btn-quiet btn-small" id="refreshDrafts">Обновить</button>
                         <button type="button" class="btn btn-quiet btn-small" id="clearDrafts" hidden>Удалить черновики…</button>
                     </section>
                     <div class="history-hits" id="historyHits" hidden></div>

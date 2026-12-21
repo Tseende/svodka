@@ -7,7 +7,7 @@ const DRAFT_STATES = Object.freeze({
 const retryableDraft = d => ['saved', 'interrupted', 'failed', 'partial'].includes(d.state);
 function draftTitle(d) {
     const date = new Date(Number(d.created_at) * 1000);
-    return Number.isFinite(date.getTime()) ? 'Запись · ' + date.toLocaleString('ru-RU', {
+    return Number.isFinite(date.getTime()) ? date.toLocaleString('ru-RU', {
         day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit',
     }) : 'Сохранённая запись';
 }
@@ -22,7 +22,7 @@ async function confirmTextDestination(purpose, { routeKey = 'analysis_route', st
     }
     const label = [route.provider, route.upstream, route.model].filter(Boolean).join(' → ');
     if (!window.confirm(purpose + '\nПолучатель: ' + label + '. Продолжить?')) {
-        throw new Error('Отправка текста отменена.');
+        throw new DOMException('Отправка текста отменена.', 'ConsentCancelled');
     }
     return route;
 }
@@ -33,7 +33,7 @@ async function authorizeCloudAudio(fields) {
         throw new Error('В настройках выберите подключение и модель для облачной расшифровки.');
     }
     if (!window.confirm('Отправить аудио этой записи для облачной расшифровки: ' + route.provider + ' → ' + route.model + '?')) {
-        throw new Error('Отправка аудио отменена. Для работы без облака выберите локальную расшифровку.');
+        throw new DOMException('Отправка аудио отменена. Для работы без облака выберите локальную расшифровку.', 'ConsentCancelled');
     }
     fields.set('confirm_cloud_audio', 'true');
     fields.set('cloud_audio_route', JSON.stringify(route));
@@ -57,7 +57,7 @@ function draftRequest(d, cloud) {
 
 async function retryDraft(d, cloud) {
     if (!retryableDraft(d) || analysisInProgress || pendingAudioJob || recoveryDeleting || !canSwitchTranscript()) return;
-    await runAnalysis({ source: { label: draftTitle(d), sub: '' }, transcribeOnly: true,
+    await runAnalysis({ source: { label: 'Запись · ' + draftTitle(d), sub: '' }, transcribeOnly: true,
         draftId: d.id, retryFields: draftRequest(d, cloud) });
 }
 
@@ -66,6 +66,29 @@ function recoveryButton(label, fn, disabled = false) {
     el.type = 'button'; el.disabled = disabled;
     el.addEventListener('click', fn);
     return el;
+}
+
+function appendDraftDownload(actions, d) {
+    const feedback = historyElement('span', 'draft-export-status');
+    feedback.role = 'status';
+    const download = recoveryButton('', async () => {
+        if (download.disabled) return;
+        download.disabled = true;
+        feedback.textContent = '';
+        try {
+            if (await window.__openSpeekInvoke('export_recording', { recordingId: d.id })) {
+                feedback.textContent = 'Копия WAV сохранена';
+            }
+        } catch (error) {
+            feedback.textContent = 'Не удалось сохранить копию. ' + (error.message || error);
+        } finally {
+            download.disabled = false;
+        }
+    }, recoveryDeleting);
+    download.title = download.ariaLabel = 'Скачать WAV — ' + draftTitle(d);
+    download.className = 'icon-button draft-download';
+    download.append(appIcon('i-download'));
+    actions.append(download, feedback);
 }
 
 function renderRecoveryDrafts(revealId) {
@@ -77,12 +100,18 @@ function renderRecoveryDrafts(revealId) {
         const card = historyElement('details', 'draft-row');
         card.dataset.id = d.id;
         card.open = expanded.has(d.id) || revealId === d.id || (recoveryDrafts.length === 1 && !previousIds.has(d.id));
-        const summary = historyElement('summary', '', draftTitle(d));
-        summary.append(historyElement('span', 'draft-info', DRAFT_STATES[d.state] || 'Состояние записи неизвестно'));
-        card.append(summary);
+        const summary = historyElement('summary', 'draft-summary');
         const seconds = Math.max(0, Math.floor(Number(d.duration_ms || 0) / 1000));
-        card.append(historyElement('span', 'draft-info', 'Длительность: ' + Math.floor(seconds/60) + ':' + String(seconds%60).padStart(2,'0')));
-        if (d.last_error_message) card.append(historyElement('span', 'draft-info', d.last_error_message));
+        const duration = Math.floor(seconds/60) + ':' + String(seconds%60).padStart(2,'0');
+        const state = d.last_error_code === 'capture_recovered' && d.state === 'saved'
+            ? 'Восстановлено после сбоя' : DRAFT_STATES[d.state] || 'Состояние записи неизвестно';
+        summary.append(historyElement('span', 'draft-date', draftTitle(d)),
+            historyElement('span', 'draft-duration', duration), appIcon('i-chevron-down'),
+            historyElement('span', 'draft-state', state));
+        card.append(summary);
+        if (d.last_error_message && !['audio_missing', 'interrupted', 'transcription_failed'].includes(d.last_error_code)) {
+            card.append(historyElement('span', 'draft-info', d.last_error_message));
+        }
         if (d.capture_partial) card.append(historyElement('span', 'draft-info', 'Записана только часть разговора.'));
         if (d.system_audio_present === false) card.append(historyElement('span', 'draft-info', 'Системный звук не подтверждён.'));
         if (d.history_id && d.state === 'failed') card.append(historyElement('span', 'draft-info', 'Предыдущий текст сохранён.'));
@@ -90,16 +119,21 @@ function renderRecoveryDrafts(revealId) {
         const busy = recoveryDeleting || analysisInProgress || Boolean(pendingAudioJob);
         if (d.history_id) actions.append(recoveryButton('Открыть текст', () => void loadAnalysisDetail(d.history_id, true), analysisInProgress || recoveryDeleting));
         if (retryableDraft(d)) {
-            const label = historyElement('label', '');
-            const cloud = document.createElement('input'); cloud.type = 'checkbox'; cloud.disabled = busy;
-            label.append(cloud, ' Отправить аудио в OpenRouter'); card.append(label);
-            actions.append(recoveryButton(d.state === 'saved' ? 'Расшифровать' : 'Повторить расшифровку', () => void retryDraft(d, cloud.checked), busy));
+            const local = recoveryButton(d.state === 'saved' ? 'Расшифровать локально' : 'Повторить локально',
+                () => void retryDraft(d, false), busy);
+            local.className = 'btn btn-small draft-local';
+            actions.append(local, recoveryButton('В облаке…', () => void retryDraft(d, true), busy));
         }
-        actions.append(recoveryButton('Удалить…', () => void deleteRecoveryDrafts(d), busy || d.state === 'transcribing'));
+        if (d.state !== 'audio_missing') appendDraftDownload(actions, d);
+        const remove = recoveryButton('', () => void deleteRecoveryDrafts(d), busy || d.state === 'transcribing');
+        remove.title = remove.ariaLabel = 'Удалить черновик — ' + draftTitle(d);
+        remove.className = 'icon-button draft-remove';
+        remove.append(appIcon('i-trash'));
+        actions.append(remove);
         card.append(actions); list.append(card);
     }
     const clear = document.getElementById('clearDrafts');
-    clear.hidden = !recoveryDrafts.length;
+    clear.hidden = recoveryDrafts.length < 2;
     clear.disabled = recoveryDeleting || analysisInProgress || Boolean(pendingAudioJob) || recoveryDrafts.some(d => d.state === 'transcribing');
 }
 
@@ -116,8 +150,11 @@ async function loadRecoveryDrafts(revealId) {
         if (!Array.isArray(data.drafts)) throw new Error();
         if (generation !== recoveryGeneration) return;
         recoveryDrafts = data.drafts;
-        status.hidden = true;
-        shelf.hidden = !recoveryDrafts.length;
+        status.hidden = !data.recovery_failed;
+        if (data.recovery_failed) {
+            status.textContent = 'Не все записи удалось восстановить или очистить. Проверьте свободное место и перезапустите приложение.';
+        }
+        shelf.hidden = !recoveryDrafts.length && status.hidden;
         renderRecoveryDrafts(revealId);
         if (recoveryDrafts.some(d => d.state === 'transcribing')) {
             recoveryTimer = setTimeout(() => { void loadRecoveryDrafts(); void loadHistory(); }, 5000);
@@ -171,7 +208,7 @@ async function requestSavedReport(id, signal) {
     if (!response.ok || data.history_id !== id || data.report_status !== 'ready') {
         throw new Error(response.status === 409
             ? 'Отчёт уже запущен или настройки изменились. Откройте запись заново и проверьте выбранное подключение.'
-            : 'Не удалось получить отчёт по выбранному маршруту. Сохранённый текст остаётся в «Недавних».');
+            : 'Не удалось получить отчёт. Проверьте подключение и повторите попытку.');
     }
     return data;
 }

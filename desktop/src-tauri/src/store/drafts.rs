@@ -20,6 +20,9 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
         state TEXT NOT NULL CHECK(state IN ('saved','transcribing','interrupted','failed','partial','completed','audio_missing')),
         attempt_id TEXT, attempt_no INTEGER NOT NULL DEFAULT 0, history_id INTEGER REFERENCES analysis_history(id),
         intent_json TEXT NOT NULL DEFAULT '{}', last_error_code TEXT, last_error_message TEXT);
+        CREATE TABLE IF NOT EXISTS capture_journal (
+            id TEXT PRIMARY KEY NOT NULL, created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+            participants INTEGER NOT NULL, layout TEXT, finished INTEGER NOT NULL DEFAULT 0);
         CREATE INDEX IF NOT EXISTS recording_draft_history ON recording_drafts(history_id);
         CREATE TABLE IF NOT EXISTS draft_file_cleanup(id TEXT PRIMARY KEY NOT NULL);
         CREATE TRIGGER IF NOT EXISTS draft_cleanup_after_completion AFTER UPDATE OF state ON recording_drafts
@@ -140,7 +143,7 @@ fn local_context(intent: &str) -> (String, usize) {
     (layout.to_owned(), count as usize)
 }
 impl Store {
-    fn recording_dir(&self) -> Result<PathBuf> {
+    pub(crate) fn recording_dir(&self) -> Result<PathBuf> {
         let dir = self
             .path
             .parent()
@@ -170,6 +173,73 @@ impl Store {
         }
         Ok(dir)
     }
+    // Commit the identity before starting the microphone. Never infer ownership
+    // of files from a directory listing, or persist a provider/consent here.
+    pub(crate) fn begin_capture(
+        &self,
+        id: Uuid,
+        participants: u16,
+        layout: Option<&str>,
+    ) -> Result<()> {
+        self.connect()?.execute(
+            "INSERT INTO capture_journal(id,participants,layout) VALUES(?,?,?)",
+            params![id.to_string(), participants, layout],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn capture_journal(&self) -> Result<Vec<Value>> {
+        rows(
+            &self.connect()?,
+            "SELECT id,participants,layout,finished FROM capture_journal",
+            [],
+        )
+    }
+
+    pub(crate) fn sync_recordings(&self) -> Result<()> {
+        sync_dir(&self.recording_dir()?)
+    }
+
+    // Publication of the draft and retirement of the raw tracks share a
+    // transaction. A crash during cleanup must never resurrect deleted audio.
+    pub(crate) fn register_capture(
+        &self,
+        id: Uuid,
+        duration_ms: u64,
+        partial: bool,
+        context: &CaptureContext,
+        recovered: bool,
+    ) -> Result<()> {
+        let duration_ms = i64::try_from(duration_ms).map_err(|_| invalid("Invalid duration"))?;
+        let id = id.to_string();
+        let name = wav_name(&id)?;
+        let dir = self.recording_dir()?;
+        if !is_regular(&dir.join(&name))? {
+            return Err(invalid("Missing finalized WAV"));
+        }
+        sync_dir(&dir)?;
+        let intent = safe_intent(
+            &json!({"speaker_layout":context.speaker_layout,"participant_count":context.participant_count}),
+        )?;
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if tx.execute(
+            "INSERT INTO recording_drafts(id,file_relpath,created_at,duration_ms,capture_partial,state,intent_json,capture_channels,system_audio_present,last_error_code)
+             SELECT id,?,created_at,?,?,'saved',?,?,?,? FROM capture_journal WHERE id=? AND finished=0",
+            params![name,duration_ms,partial,intent.to_string(),context.channels,context.system_audio_present,recovered.then_some("capture_recovered"),id],
+        )? != 1 {
+            return Err(invalid("Capture already finalized"));
+        }
+        tx.execute("UPDATE capture_journal SET finished=1 WHERE id=?", [&id])?;
+        tx.commit()
+    }
+
+    pub(crate) fn forget_capture(&self, id: Uuid) -> Result<()> {
+        self.connect()?
+            .execute("DELETE FROM capture_journal WHERE id=?", [id.to_string()])?;
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(crate) fn save_recording_draft(
         &self,
@@ -180,6 +250,7 @@ impl Store {
     ) -> Result<()> {
         self.save_recording_draft_with_capture(id, file, duration_ms, partial, None)
     }
+    #[cfg(test)]
     pub(crate) fn save_recording_draft_with_capture(
         &self,
         id: Uuid,
@@ -188,40 +259,27 @@ impl Store {
         partial: bool,
         capture: Option<&CaptureContext>,
     ) -> Result<()> {
-        let intent = capture
-            .map(|c| json!({"speaker_layout": c.speaker_layout, "participant_count": c.participant_count}))
-            .unwrap_or_else(|| json!({}));
-        let intent = safe_intent(&intent)?.to_string();
-        let channels = capture.map(|c| c.channels);
-        let system_audio_present = capture.map(|c| c.system_audio_present);
-        let id = id.to_string();
-        let duration_ms = i64::try_from(duration_ms).map_err(|_| invalid("Invalid duration"))?;
-        let name = wav_name(&id)?;
+        let default = CaptureContext {
+            channels: 2,
+            system_audio_present: false,
+            participant_count: 2,
+            speaker_layout: "mixed",
+        };
+        let ctx = capture.unwrap_or(&default);
         let dir = self.recording_dir()?;
-        let dst = dir.join(&name);
-        let mut staging = tempfile::Builder::new()
-            .prefix(&format!(".{id}."))
-            .suffix(".wav.part")
-            .tempfile_in(&dir)
-            .map_err(io_error)?;
+        let dst = dir.join(wav_name(&id.to_string())?);
+        let mut staging = tempfile::NamedTempFile::new_in(&dir).map_err(io_error)?;
         io::copy(&mut file.reopen().map_err(io_error)?, staging.as_file_mut()).map_err(io_error)?;
         staging.as_file().sync_all().map_err(io_error)?;
-        // No other attempt can adopt this filename: both the DB key and filesystem publish are exclusive.
-        let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute(
-            "INSERT INTO recording_drafts(id,file_relpath,duration_ms,capture_partial,state,intent_json,capture_channels,system_audio_present)
-             VALUES(?,?,?,?,'saved',?,?,?)",
-            params![id,name,duration_ms,partial,intent,channels,system_audio_present],
-        )?;
-        drop(
-            staging
-                .persist_noclobber(&dst)
-                .map_err(|e| io_error(e.error))?,
-        );
-        sync_dir(&dir)?;
-        // Leave any unreferenced file on ambiguous commit/fsync failure: recovery checks DB before removal.
-        tx.commit()
+        if dst.try_exists().map_err(io_error)? {
+            return Err(invalid("Already exists"));
+        }
+        self.begin_capture(id, ctx.participant_count, Some(ctx.speaker_layout))?;
+        staging
+            .persist_noclobber(dst)
+            .map_err(|e| io_error(e.error))?;
+        self.register_capture(id, duration_ms, partial, ctx, false)?;
+        self.forget_capture(id)
     }
     /// Requires both a database row and the canonical filename, never a path stored in an intent.
     pub(crate) fn draft_audio_path(&self, id: &str) -> Result<Option<PathBuf>> {
@@ -374,7 +432,7 @@ impl Store {
                 continue;
             }
             let known: bool = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM recording_drafts WHERE id=?)",
+                "SELECT EXISTS(SELECT 1 FROM recording_drafts WHERE id=?1 UNION ALL SELECT 1 FROM capture_journal WHERE id=?1)",
                 [id],
                 |r| r.get(0),
             )?;
@@ -865,12 +923,14 @@ mod tests {
         assert!(s.save_recording_draft(id, &wav(), 1, false).is_err());
         assert!(s.list_recording_drafts().unwrap().is_empty());
         assert_eq!(fs::read(&target).unwrap(), b"unowned");
-        let before = fs::read_dir(&dir).unwrap().count();
+        let pending = Uuid::new_v4();
         s.connect().unwrap().execute_batch("CREATE TRIGGER reject_draft BEFORE INSERT ON recording_drafts BEGIN SELECT RAISE(ABORT,'simulated full db'); END;").unwrap();
-        assert!(s
-            .save_recording_draft(Uuid::new_v4(), &wav(), 1, false)
-            .is_err());
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), before);
+        assert!(s.save_recording_draft(pending, &wav(), 1, false).is_err());
+        let emergency = dir.join(format!("{pending}.wav"));
+        s.gc_orphan_wavs(&dir, SystemTime::now() + GRACE + Duration::from_secs(2))
+            .unwrap();
+        assert!(emergency.is_file());
+        assert_eq!(s.capture_journal().unwrap()[0]["id"], pending.to_string());
         assert!(s.list_recording_drafts().unwrap().is_empty());
     }
     #[test]

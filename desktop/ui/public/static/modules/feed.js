@@ -568,13 +568,13 @@ function feedShowTranscription(label = 'Расшифровка') {
         note: feedSubtitleTiming === 'approximate' ? 'Таймкоды приблизительные' : '',
         save: format => window.__openSpeekInvoke('export_transcription', { source, format }),
     };
-    const message = feedBot({
+    const message = feedAppend(buildFeedBot({
         label,
         model: feedTranscriptionMeta,
         node: wrap,
         copyText: currentTranscription,
         download,
-    });
+    }), { reveal: false });
     message.classList.add('transcript-message');
     feedVariantEls.transcription = message;
     feedMarkChip('transcription', false);

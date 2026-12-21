@@ -222,7 +222,7 @@ fn app_router(state: AppState) -> Router {
 
 async fn list_drafts(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     Ok(Json(
-        json!({"drafts":state.database(|db|db.list_recording_drafts()).await?}),
+        json!({"recovery_failed":state.audio.recovery_failed(),"drafts":state.database(|db|db.list_recording_drafts()).await?}),
     ))
 }
 async fn delete_draft(

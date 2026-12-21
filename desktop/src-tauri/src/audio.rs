@@ -1,4 +1,6 @@
+mod journal;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use journal::Journal;
 use serde::Serialize;
 use std::{
     io::{Read, Seek, SeekFrom, Write},
@@ -17,6 +19,7 @@ pub struct AudioState(Arc<SharedState>);
 struct SharedState {
     inner: Mutex<Inner>,
     dictation_enabled: AtomicBool,
+    recovery_failed: AtomicBool,
     draft_store: Mutex<Option<Arc<crate::store::Store>>>,
 }
 #[derive(Default)]
@@ -30,6 +33,7 @@ type FinishedRecording = (uuid::Uuid, Arc<tempfile::NamedTempFile>);
 
 struct Session {
     meeting: bool,
+    journal: Option<Arc<Journal>>,
     call_preferences: CallPreferences,
     stop: mpsc::Sender<()>,
     thread: thread::JoinHandle<Result<Recorded, String>>,
@@ -98,6 +102,7 @@ const DEFAULT_CALL_PARTICIPANTS: u16 = 2;
 const MIXED_LAYOUT: &str = "mixed";
 const SEPARATE_LAYOUT: &str = "rm_left_employee_right";
 
+#[derive(Clone, Copy)]
 struct CallPreferences {
     participant_count: u16,
     layout: Option<&'static str>,
@@ -179,8 +184,17 @@ pub struct RecordingResult {
 impl AudioState {
     /// Installed when the authenticated local backend is initialized.
     pub(crate) fn set_draft_store(&self, store: Arc<crate::store::Store>) -> Result<(), String> {
-        *self.0.draft_store.lock().map_err(|e| e.to_string())? = Some(store);
+        let mut current = self.0.draft_store.lock().map_err(|e| e.to_string())?;
+        if current.is_none() {
+            self.0
+                .recovery_failed
+                .store(journal::restore(&store)? > 0, Ordering::Release);
+        }
+        *current = Some(store);
         Ok(())
+    }
+    pub(crate) fn recovery_failed(&self) -> bool {
+        self.0.recovery_failed.load(Ordering::Acquire)
     }
     fn draft_store(&self) -> Result<Option<Arc<crate::store::Store>>, String> {
         Ok(self
@@ -304,11 +318,22 @@ fn start_recording_blocking(
     let meeting = mode == "meeting";
     let (stop_tx, stop_rx) = mpsc::channel();
     let (ready_tx, ready_rx) = mpsc::sync_channel(1);
-    let handle = thread::spawn(move || capture(meeting, device, stop_rx, ready_tx));
+    let capture_files = if meeting {
+        let store = state
+            .draft_store()?
+            .ok_or("Хранилище записей недоступно.")?;
+        let journal = Arc::new(Journal::begin(&store, call_preferences)?);
+        Some((journal, store))
+    } else {
+        None
+    };
+    let journal = capture_files.as_ref().map(|(journal, _)| journal.clone());
+    let handle = thread::spawn(move || capture(capture_files, device, stop_rx, ready_tx));
     match ready_rx.recv_timeout(Duration::from_secs(30)) {
         Ok(Ok((system_capture, clock))) => {
             inner.active = Some(Session {
                 meeting,
+                journal,
                 call_preferences,
                 stop: stop_tx,
                 thread: handle,
@@ -382,10 +407,14 @@ fn stop_recording_blocking(state: &AudioState) -> Result<RecordingResult, String
     let result = captured
         .map_err(|_| "Recording thread failed".to_owned())
         .and_then(|r| r)
+        .map_err(|error| session.journal.as_ref().map_or(error, |j| j.failure()))
         .and_then(|recorded| {
             finish_capture(
                 state,
-                session.meeting.then_some(session.call_preferences),
+                session
+                    .journal
+                    .as_deref()
+                    .map(|j| (j, session.call_preferences)),
                 recorded,
             )
         });
@@ -394,17 +423,22 @@ fn stop_recording_blocking(state: &AudioState) -> Result<RecordingResult, String
 }
 fn finish_capture(
     state: &AudioState,
-    call_preferences: Option<CallPreferences>,
+    capture: Option<(&Journal, CallPreferences)>,
     recorded: Recorded,
 ) -> Result<RecordingResult, String> {
-    let id = uuid::Uuid::new_v4();
-    if let Some(preferences) = call_preferences {
+    let id = capture.map_or_else(uuid::Uuid::new_v4, |(j, _)| j.id);
+    if let Some((journal, preferences)) = capture {
         let context = preferences.capture_context(recorded.channels, recorded.system_audio_present);
-        let store = state
-            .draft_store()?
-            .ok_or("Хранилище записей недоступно.")?;
-        store.save_recording_draft_with_capture(id, &recorded.file, recorded.duration_ms, recorded.partial, Some(&context))
-            .map_err(|_| "Не удалось сохранить запись на диске. Проверьте свободное место и доступ к каталогу приложения.".to_owned())?;
+        let store = state.draft_store()?.ok_or_else(|| journal.failure())?;
+        journal
+            .publish(
+                &store,
+                recorded.file,
+                recorded.duration_ms,
+                recorded.partial,
+                &context,
+            )
+            .map_err(|_| journal.failure())?;
     } else {
         state
             .0
@@ -497,7 +531,7 @@ impl Drop for AudioState {
 
 struct TrackFile {
     file: std::fs::File,
-    path: PathBuf,
+    temporary_path: Option<PathBuf>,
     error: Option<String>,
     next_frame: Option<u64>,
     clock_origin: Option<(f64, u64)>,
@@ -505,13 +539,18 @@ struct TrackFile {
 }
 impl Drop for TrackFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        if let Some(path) = &self.temporary_path {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 type Track = Arc<Mutex<TrackFile>>;
 fn new_track() -> Result<Track, String> {
     let id = uuid::Uuid::new_v4();
     let path = std::env::temp_dir().join(format!("openspeek-track-{id}.pcm"));
+    open_track(path, true)
+}
+fn open_track(path: PathBuf, temporary: bool) -> Result<Track, String> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true).write(true).create_new(true);
     #[cfg(unix)]
@@ -522,7 +561,7 @@ fn new_track() -> Result<Track, String> {
     let file = options.open(&path).map_err(|e| e.to_string())?;
     Ok(Arc::new(Mutex::new(TrackFile {
         file,
-        path,
+        temporary_path: temporary.then_some(path),
         error: None,
         next_frame: None,
         clock_origin: None,
@@ -800,20 +839,45 @@ fn input_stream(
     stream.play().map_err(|e| e.to_string())?;
     Ok((stream, rate))
 }
+type CaptureFiles = Option<(Arc<Journal>, Arc<crate::store::Store>)>;
 fn capture(
-    meeting: bool,
+    files: CaptureFiles,
     device_name: Option<String>,
     stop: mpsc::Receiver<()>,
     ready: mpsc::SyncSender<Result<CaptureReady, String>>,
 ) -> Result<Recorded, String> {
-    let result = capture_inner(meeting, device_name, stop, &ready);
+    let result = capture_inner(files, device_name, stop, &ready);
     if let Err(ref e) = result {
         let _ = ready.try_send(Err(e.clone()));
     }
     result
 }
+// Sync cloned handles away from real-time callbacks and writer locks.
+fn sync_until_stopped(tracks: [&Track; 2], stop: mpsc::Receiver<()>) -> Result<(), String> {
+    let clone_file = |track: &Track| {
+        track
+            .lock()
+            .map_err(|e| e.to_string())?
+            .file
+            .try_clone()
+            .map_err(|e| e.to_string())
+    };
+    let handles = [clone_file(tracks[0])?, clone_file(tracks[1])?];
+    while matches!(
+        stop.recv_timeout(Duration::from_secs(2)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ) {
+        for (file, track) in handles.iter().zip(tracks) {
+            if let Err(e) = file.sync_data() {
+                track.lock().map_err(|e| e.to_string())?.error = Some(e.to_string());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn capture_inner(
-    meeting: bool,
+    files: CaptureFiles,
     device_name: Option<String>,
     stop: mpsc::Receiver<()>,
     ready: &mpsc::SyncSender<Result<CaptureReady, String>>,
@@ -829,10 +893,13 @@ fn capture_inner(
             .default_input_device()
             .ok_or("No microphone available")?,
     };
+    let meeting = files.is_some();
+    let (microphone, system) = match &files {
+        Some((journal, store)) => journal.tracks(store)?,
+        None => (new_track()?, new_track()?),
+    };
     let start = Instant::now();
     let clock = Arc::new(Mutex::new(CaptureClock::new(start)));
-    let microphone = new_track()?;
-    let system = new_track()?;
     let (mic_input, mic_writer) =
         track_writer(microphone.clone(), meeting.then(|| (clock.clone(), 0)));
     let (system_input, system_writer) =
@@ -863,7 +930,11 @@ fn capture_inner(
     ready
         .send(Ok((system_stream.is_some(), clock.clone())))
         .map_err(|e| e.to_string())?;
-    let _ = stop.recv();
+    if meeting {
+        sync_until_stopped([&microphone, &system], stop)?;
+    } else {
+        let _ = stop.recv();
+    }
     let duration = {
         let mut clock = clock.lock().map_err(|e| e.to_string())?;
         let now = Instant::now();
@@ -895,10 +966,6 @@ fn capture_inner(
     let frames = elapsed_frames
         .max(mic.file.metadata().map_err(|e| e.to_string())?.len() / 2)
         .max(sys.file.metadata().map_err(|e| e.to_string())?.len() / 2);
-    let channels = if meeting { 2 } else { 1 };
-    if frames > u64::from(u32::MAX - 36) / (2 * u64::from(channels)) {
-        return Err("Recording exceeds the WAV size limit".into());
-    }
     let capture_error = mic.error.as_ref().or(sys.error.as_ref());
     let partial = capture_error.is_some()
         || mic_incomplete
@@ -913,17 +980,41 @@ fn capture_inner(
         }
         log::warn!("Keeping partial audio recording: {error}");
     }
-    mic.file
-        .seek(SeekFrom::Start(0))
-        .map_err(|e| e.to_string())?;
-    sys.file
-        .seek(SeekFrom::Start(0))
-        .map_err(|e| e.to_string())?;
-    let file = tempfile::Builder::new()
-        .prefix("openspeek-")
-        .suffix(".wav")
-        .tempfile()
-        .map_err(|error| error.to_string())?;
+    if meeting {
+        mic.file.sync_all().map_err(|e| e.to_string())?;
+        sys.file.sync_all().map_err(|e| e.to_string())?;
+    }
+    assemble_wav(
+        &mut mic.file,
+        &mut sys.file,
+        frames,
+        partial,
+        files.as_ref().map(|(j, _)| j.as_ref()),
+    )
+}
+
+fn assemble_wav(
+    mic: &mut std::fs::File,
+    sys: &mut std::fs::File,
+    frames: u64,
+    partial: bool,
+    journal: Option<&Journal>,
+) -> Result<Recorded, String> {
+    let meeting = journal.is_some();
+    let channels = if meeting { 2 } else { 1 };
+    if frames > u64::from(u32::MAX - 36) / (2 * u64::from(channels)) {
+        return Err("Recording exceeds the WAV size limit".into());
+    }
+    mic.rewind().map_err(|e| e.to_string())?;
+    sys.rewind().map_err(|e| e.to_string())?;
+    let file = match journal {
+        Some(j) => j.staging()?,
+        None => tempfile::Builder::new()
+            .prefix("openspeek-")
+            .suffix(".wav")
+            .tempfile()
+            .map_err(|e| e.to_string())?,
+    };
     let mut writer = hound::WavWriter::new(
         std::io::BufWriter::new(file.as_file()),
         hound::WavSpec {
@@ -942,9 +1033,9 @@ fn capture_inner(
         let count = remaining.min(mb.len() / 2);
         mb.fill(0);
         sb.fill(0);
-        read_track(&mut mic.file, &mut mb[..count * 2])?;
+        read_track(mic, &mut mb[..count * 2])?;
         if meeting {
-            read_track(&mut sys.file, &mut sb[..count * 2])?;
+            read_track(sys, &mut sb[..count * 2])?;
         }
         let mut samples = writer.get_i16_writer((count * usize::from(channels)) as u32);
         for i in 0..count {
@@ -1209,6 +1300,7 @@ mod tests {
         let (finish, release) = mpsc::channel();
         state.0.inner.lock().unwrap().active = Some(Session {
             meeting: true,
+            journal: None,
             call_preferences: CallPreferences::new(None, None),
             stop,
             clock: Arc::new(Mutex::new(CaptureClock::new(Instant::now()))),
@@ -1268,17 +1360,15 @@ mod tests {
                 system_audio_present: true,
             }
         };
-        assert!(
-            finish_capture(&state, Some(CallPreferences::new(None, None)), recording()).is_err()
-        );
         state.set_draft_store(store.clone()).unwrap();
         let dictation = finish_capture(&state, None, recording()).unwrap();
         assert!(finished_recording(&state, &dictation.recording_id)
             .unwrap()
             .is_some());
         assert!(store.list_recording_drafts().unwrap().is_empty());
-        let call =
-            finish_capture(&state, Some(CallPreferences::new(None, None)), recording()).unwrap();
+        let prefs = CallPreferences::new(None, None);
+        let journal = Journal::begin(&store, prefs).unwrap();
+        let call = finish_capture(&state, Some((&journal, prefs)), recording()).unwrap();
         assert!(finished_recording(&state, &call.recording_id)
             .unwrap()
             .is_none());
@@ -1298,13 +1388,15 @@ mod tests {
         let db_path = data.path().join("test.db");
         let store = Arc::new(crate::store::Store::new(&db_path));
         store.init().unwrap();
-        state.set_draft_store(store).unwrap();
+        state.set_draft_store(store.clone()).unwrap();
+        let journal = Journal::begin(&store, CallPreferences::new(Some(5), None)).unwrap();
 
         // Simulate native capture, including join and the same stop command used
         // by the UI. No upload job or audio-read from the webview is involved.
         let (stop, stopped) = mpsc::channel();
         state.0.inner.lock().unwrap().active = Some(Session {
             meeting: true,
+            journal: Some(Arc::new(journal)),
             call_preferences: CallPreferences::new(Some(5), None),
             stop,
             clock: Arc::new(Mutex::new(CaptureClock::new(Instant::now()))),

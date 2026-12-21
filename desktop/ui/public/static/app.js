@@ -292,6 +292,15 @@ async function runAnalysis({ id, source, transcribeOnly, recording, uploadedFile
     updatePrimaryActionState();
 
     try {
+        // Keep the current transcript and unsent chat intact if cloud recovery is declined.
+        if (!id && retryFields?.get('transcription_mode') === CLOUD_TRANSCRIPTION_MODE) {
+            try {
+                await authorizeCloudAudio(retryFields);
+            } catch (error) {
+                if (error.name !== 'ConsentCancelled') showError(error.message);
+                return;
+            }
+        }
         feedStart(source.label, transcribeOnly ? 'Расшифровка аудио' : source.sub);
         let result;
         if (textAnalysis) {
@@ -304,7 +313,6 @@ async function runAnalysis({ id, source, transcribeOnly, recording, uploadedFile
             startAudioProgress(transcribeOnly);
             if (!id) {
                 draftId ||= recording ? callRecordingId : null;
-                if (retryFields?.get('transcription_mode') === CLOUD_TRANSCRIPTION_MODE) await authorizeCloudAudio(retryFields);
                 id = retryFields ? await submitAudioJob(retryFields, draftId)
                     : await analyzeAudio(transcribeOnly, { recording, file: uploadedFile });
                 pendingAudioJob = { id, source, transcribeOnly, recording, uploadedFile, draftId };
@@ -599,25 +607,46 @@ function renderStandaloneTranscript(result, { recording, historyId } = {}) {
             if (result.stats?.available) appendConversationStats(result.stats);
             else void feedShowStats();
         });
-        feedAppend(statsAction, { reveal: false });
+        message.querySelector('.msg-tools').append(statsAction);
     }
 
     const reportStatus = result.report_status || result.metadata?.report_status;
+    const pending = reportStatus === 'pending';
+    const panel = feedNode('div', 'transcript-action report-controls');
+    const notice = feedNode('div', 'report-notice');
+    notice.role = 'status';
+    const heading = feedNode('strong');
+    const detail = feedNode('span');
+    notice.append(heading, detail);
+    notice.hidden = true;
+    const action = feedNode('button', 'btn btn-primary btn-small transcript-action', 'Создать отчёт');
+    const refresh = feedNode('button', 'btn btn-quiet btn-small', 'Обновить статус');
+    refresh.type = 'button';
+    refresh.hidden = true;
+    refresh.addEventListener('click', () => void loadAnalysisDetail(historyId, true));
+    panel.append(notice, action, refresh);
+
+    function showReportIssue(reason, allowRefresh = false) {
+        heading.textContent = historyId || currentAnalysisId
+            ? 'Расшифровка сохранена' : 'Отчёт не создан';
+        detail.textContent = reason;
+        notice.hidden = false;
+        action.textContent = 'Повторить отчёт';
+        refresh.hidden = !historyId || !allowRefresh;
+    }
+
     if (reportStatus === 'failed') {
         const code = result.report_error_code || result.metadata?.report_error_code;
-        const reason = { route_changed: 'Выбранное подключение изменилось.', provider_unavailable: 'Выбранный провайдер не ответил.',
-            timeout: 'Время ожидания истекло.', interrupted: 'Предыдущий запрос был прерван.' }[code];
-        feedNote('Текст расшифровки сохранён. Отчёт не сформирован. ' +
-            (reason || result.metadata?.report_error_message || 'Проверьте настройки подключения и повторите запрос.'), 'error');
-    }
-    const pending = reportStatus === 'pending';
-    const action = feedNode('button', 'btn btn-primary btn-small transcript-action', pending ? 'Отчёт формируется' : reportStatus === 'failed' ? 'Повторить отчёт' : 'Создать отчёт');
-    action.disabled = pending;
-    if (pending && historyId) {
-        const refresh = feedNode('button', 'btn btn-quiet btn-small transcript-action', 'Обновить статус');
-        refresh.type = 'button';
-        refresh.addEventListener('click', () => void loadAnalysisDetail(historyId, true));
-        feedAppend(refresh, { reveal: false });
+        const reason = { route_changed: 'Подключение для отчёта изменилось.',
+            provider_unavailable: 'Отчёт не готов. Провайдер не ответил.',
+            timeout: 'Время ожидания отчёта истекло.', interrupted: 'Создание отчёта прервано.' }[code];
+        showReportIssue(reason || result.metadata?.report_error_message || 'Не удалось создать отчёт. Проверьте подключение.');
+    } else if (pending) {
+        heading.textContent = 'Формируем отчёт…';
+        detail.textContent = 'Расшифровка уже сохранена.';
+        notice.hidden = false;
+        action.hidden = action.disabled = true;
+        refresh.hidden = !historyId;
     }
     action.type = 'button';
     action.addEventListener('click', async () => {
@@ -625,6 +654,9 @@ function renderStandaloneTranscript(result, { recording, historyId } = {}) {
         const wait = startAnalysisWait(480_000);
         analysisInProgress = true;
         action.disabled = true;
+        const previousLabel = action.textContent;
+        const hadRefresh = !refresh.hidden;
+        refresh.hidden = true;
         action.textContent = 'Формируем отчёт…';
         updatePrimaryActionState();
         try {
@@ -647,22 +679,20 @@ function renderStandaloneTranscript(result, { recording, historyId } = {}) {
             const title = currentAnalysisTitle;
             const saved = transcriptId ? { id: transcriptId, segmentsSaved: true } : null;
             if (!action.isConnected) return;
-            action.remove();
+            panel.remove();
             statsAction?.remove();
             consumeRecordedAudio(recording);
             await displayResults(completed, recording, { saved, title });
         } catch (error) {
             if (action.isConnected) {
-                feedProgressDone('Отчёт не создан', true);
-                feedNote(`Не удалось создать отчёт. ${error.message}`, 'error');
-                action.textContent = 'Повторить отчёт';
                 action.disabled = false;
-                if (historyId && !action.parentElement?.querySelector('[data-refresh-saved]')) {
-                    const refresh = feedNode('button', 'btn btn-quiet btn-small transcript-action', 'Обновить статус');
-                    refresh.type = 'button'; refresh.dataset.refreshSaved = 'true';
-                    refresh.addEventListener('click', () => void loadAnalysisDetail(historyId, true));
-                    feedAppend(refresh, { reveal: false });
+                if (error.name === 'ConsentCancelled') {
+                    action.textContent = previousLabel;
+                    refresh.hidden = !hadRefresh;
+                    return;
                 }
+                feedProgressDone('Отчёт не создан', true);
+                showReportIssue(error.message, true);
             }
         } finally {
             wait.finish();
@@ -670,14 +700,15 @@ function renderStandaloneTranscript(result, { recording, historyId } = {}) {
             updatePrimaryActionState();
         }
     });
-    feedAppend(action, { reveal: false });
+    if (pending || reportStatus === 'failed') message.before(panel);
+    else feedAppend(panel, { reveal: false });
     return { message, action };
 }
 
 async function displayResults(result, recording, { saved, title = null } = {}) {
     if (result.status === 'transcribed') {
         await displayTranscriptionResult(result, recording);
-        if (!result.report_status) feedNote('Отчёт не создан.', 'error');
+        if (!result.report_status && !result.metadata?.report_status) feedNote('Отчёт не создан.', 'error');
         return;
     }
     saved ||= result.history_id ? { id: result.history_id, segmentsSaved: true } : null;

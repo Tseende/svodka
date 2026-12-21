@@ -27,7 +27,7 @@ const promise = () => {let resolve; const result=new Promise(r=>resolve=r);retur
 function harness(overrides={}) {
     const nodes = {}, calls=[], prompts=[], notes=[], shown=[], failures=[], settings={analysis_route:route,cloud_audio_route:audio};
     const get = id=>nodes[id] ||= new Node('div');
-    const ctx = vm.createContext({FormData,Blob,API_BASE_URL:'',AUDIO_JOB_ENDPOINT:'/api/analyze_audio/jobs',CLOUD_TRANSCRIPTION_MODE:'cloud',
+    const ctx = vm.createContext({FormData,Blob,DOMException,appIcon:id=>new Node("svg",id),API_BASE_URL:'',AUDIO_JOB_ENDPOINT:'/api/analyze_audio/jobs',CLOUD_TRANSCRIPTION_MODE:'cloud',
         document:{getElementById:get,createElement:t=>new Node(t)},window:{confirm:text=>{prompts.push(text);return true;}},
         fetch:async(url, init={})=>{calls.push([url,init]);return Response.json({drafts:[localDraft]});},
         requestSettings:async()=>settings,requestTimeoutSignal:noop, analysisInProgress:false,pendingAudioJob:null,callRecordingId:null,recordedBlob:null,
@@ -45,7 +45,9 @@ test('restoring unfinished calls is read-only and old cloud intent never arms a 
     assert.deepEqual(calls.map(([url, o])=>[url,o.method||'GET']),[['/api/recording-drafts','GET']]);
     const ui=nodes.recoveryDrafts.all(), name=s=>ui.find(n=>n.textContent===s);
     assert.ok(name('Расшифровка прервана'));
-    assert.ok(!ui.find(n=>n.type==='checkbox').checked);
+    assert.ok(name('Повторить локально'));
+    assert.ok(name('В облаке…'));
+    assert.equal(nodes.clearDrafts.hidden,true);
     name('Открыть текст').events.click();
     assert.deepEqual(opened,[9]);
     assert.deepEqual(Object.fromEntries(ctx.draftRequest(localDraft,false)), {
@@ -81,7 +83,10 @@ test('cloud retry requires a fresh audio-route opt-in, pins exact model + nonce,
         ? Response.json({status:'success',transcription:'A',history_id:12})
         : Response.json({drafts:[]});};
     ctx.window.confirm=t=>{prompts.push(t);return false;};
+    let resets=0;
+    ctx.feedStart=()=>resets++;
     await ctx.retryDraft(localDraft,true);
+    assert.equal(resets,0);
     assert.equal(calls.filter(([,o])=>o.method==='POST').length,0);
     ctx.window.confirm=t=>{prompts.push(t);return true;};
     await ctx.retryDraft(localDraft,true);
@@ -124,7 +129,7 @@ test('missing audio offers its preserved history and no retry; failed deletion d
     ctx.fetch=async(url,o={})=>{requests.push([url,o]);return o.method==='DELETE' ? new Response(null,{status:409}) : Response.json({drafts:[d]});};
     await ctx.loadRecoveryDrafts(); await ctx.deleteRecoveryDrafts(d);
     const labels=nodes.recoveryDrafts.all().map(x=>x.textContent);
-    assert.ok(labels.includes('Открыть текст'));assert.ok(!labels.includes('Повторить расшифровку'));
+    assert.ok(labels.includes('Открыть текст'));assert.ok(!labels.includes('Повторить локально') && !labels.includes('В облаке…'));
     assert.match(prompts[0],/текст останется/);assert.equal(errors.length,1);assert.equal(ctx.currentAnalysisId,9);
     assert.deepEqual(requests.filter(([,o])=>o.method==='DELETE').map(([u])=>u),['/api/recording-drafts/call-a']);
 });
@@ -269,7 +274,7 @@ test('studio transcript recovery presents the saved report controls; refresh and
     Object.assign(ctx,{
         resultTabs:{hidden:true}, resultTab:key=>tabs[key], selectResultView:v=>selected.push(v),
         feedEl:{}, currentAnalysisTitle:'Test', feedTranscriptionMeta:'', buildTranscriptionMeta:()=>({text:''}),
-        feedShowTranscription:()=>new Node('div'),feedNode:(...args)=>new Node(...args), feedAppend:n=>actions.push(n),
+        feedShowTranscription:()=>({before:n=>actions.push(n)}),feedNode:(...args)=>new Node(...args), feedAppend:n=>actions.push(n),
         updateChatVisibility:noop,loadAnalysisDetail:(id,force)=>opened.push([id,force]),
         requestSavedReport:async id=>{requests.push(id);return {status:'success',analysis:'ОК'};},
         displayResults:(data,blob,{saved})=>reports.push([data.transcription,saved.id]),
@@ -279,10 +284,18 @@ test('studio transcript recovery presents the saved report controls; refresh and
         + '\n' + fn('renderStandaloneTranscript'),ctx);
     const pending=ctx.renderStandaloneTranscript({transcription:'Test',report_status:'pending'},{historyId:19});
     assert.equal(pending.action.disabled,true);
-    actions.find(x=>x.textContent==='Обновить статус').events.click();
+    actions.at(-1).all().find(x=>x.textContent==='Обновить статус' && !x.hidden).events.click();
     assert.deepEqual(opened, [[19,true]]);
     const failed=ctx.renderStandaloneTranscript({transcription:'Test',metadata:{report_status:'failed'}},{historyId:19});
-    assert.match(notes.at(-1),/Текст расшифровки сохранён/);
+    const panel=actions.at(-1);
+    assert.ok(panel.all().some(n=>n.textContent==='Расшифровка сохранена'));
+    const request=ctx.requestSavedReport;
+    ctx.requestSavedReport=async()=>{throw new Error('Нет соединения');};
+    await failed.action.events.click();
+    await failed.action.events.click();
+    assert.equal(panel.all().filter(n=>n.textContent==='Нет соединения').length,1);
+    assert.equal(notes.length,0);
+    ctx.requestSavedReport=request;
     assert.equal(failed.action.textContent,'Повторить отчёт');
     assert.match(failed.action.cls,/\btranscript-action\b/);
     await failed.action.events.click();
@@ -318,4 +331,56 @@ test('studio player receives exactly the original upload on resume, not the next
     await ctx.runAnalysis({source:{label:'new draft'},draftId:'draft-a',retryFields:ctx.draftRequest(localDraft,false),
         id:'other'});
     assert.deepEqual(playback,[null,null,original,null]);
+});
+
+test('recovered recording exports by ID only, cancellation leaves it available and missing audio hides export', async () => {
+    const {ctx,nodes,calls} = harness();
+    const d = {...localDraft,state:'saved',last_error_code:'capture_recovered',capture_partial:true};
+    ctx.fetch = async()=>Response.json({drafts:[d]});
+    ctx.window.__openSpeekInvoke = async (command,args)=>{
+        calls.push([command,args.recordingId]);
+        return calls.length > 1;
+    };
+    await ctx.loadRecoveryDrafts();
+    const ui = nodes.recoveryDrafts.all();
+    assert.ok(ui.some(n=>n.textContent==='Восстановлено после сбоя'));
+    const download = ui.find(n=>n.className==='icon-button draft-download');
+    const status = ui.find(n=>n.cls==='draft-export-status');
+    await download.events.click();
+    assert.equal(download.disabled,false);
+    assert.equal(status.textContent,'');
+    await download.events.click();
+    assert.equal(status.textContent,'Копия WAV сохранена');
+    assert.deepEqual(calls,[['export_recording','call-a'],['export_recording','call-a']]);
+    d.state='audio_missing';
+    await ctx.loadRecoveryDrafts();
+    assert.ok(!nodes.recoveryDrafts.all().some(n=>n.className==='icon-button draft-download'));
+    ctx.fetch=async()=>Response.json({drafts:[],recovery_failed:true});
+    await ctx.loadRecoveryDrafts();
+    assert.equal(nodes.recoveryShelf.hidden,false);
+    assert.equal(nodes.recoveryStatus.hidden,false);
+});
+
+test('a disconnect during polling resumes the same local job without resending the recording', async () => {
+    const {ctx,shown,notes,prompts} = harness({setTimeout:fn=>fn()});
+    let submissions=0, polls=0;
+    ctx.fetch=async url=>{
+        if(url.endsWith('/recording/call-a/jobs')){
+            submissions++;
+            return Response.json({job_id:'offline'},{status:202});
+        }
+        if(url.endsWith('/jobs/offline')){
+            if(++polls<=3) throw new TypeError('Connection reset');
+            return Response.json({status:'success',history_id:44,transcription:'Test'});
+        }
+        return Response.json({drafts:[localDraft]});
+    };
+    await ctx.retryDraft(localDraft,false);
+    assert.equal(ctx.pendingAudioJob.id,'offline');
+    assert.match(notes.at(-1),/Вернуться к обработке/);
+    await ctx.runAnalysis(ctx.pendingAudioJob);
+    assert.equal(ctx.pendingAudioJob,null);
+    assert.equal(submissions,1);
+    assert.equal(shown[0].history_id,44);
+    assert.equal(prompts.length,0);
 });

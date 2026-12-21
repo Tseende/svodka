@@ -55,13 +55,21 @@ static TIMECODE: LazyLock<Regex> =
 static DATE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}").unwrap());
 static SPEAKER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(Микрофон|Системный звук|Участник \d+|Собеседник \d+|Говорящий не определён):\s+(.*)$").unwrap()
+    Regex::new(
+        r"^(Микрофон|Системный звук|Участник \d+|Собеседник \d+|Говорящий не определён):\s+(.*)$",
+    )
+    .unwrap()
 });
 
 pub(crate) fn turn_text(line: &str) -> &str {
-    let Some(parts) = TIMECODE.captures(line) else { return line };
+    let Some(parts) = TIMECODE.captures(line) else {
+        return line;
+    };
     let body = parts.get(4).unwrap().as_str();
-    SPEAKER.captures(body).and_then(|speaker| speaker.get(2)).map_or(body, |text| text.as_str())
+    SPEAKER
+        .captures(body)
+        .and_then(|speaker| speaker.get(2))
+        .map_or(body, |text| text.as_str())
 }
 
 pub fn has_legacy_timecodes(text: &str) -> bool {
@@ -213,6 +221,53 @@ pub enum Source {
 }
 
 #[tauri::command]
+pub async fn export_recording(app: AppHandle, recording_id: String) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = Store::new(app.state::<Backend>().data_dir.join("analysis_history.db"));
+        let path = store
+            .draft_audio_path(&recording_id)
+            .map_err(|e| e.to_string())?
+            .ok_or("Аудиофайл не найден. Обновите список записей.")?;
+        // Hold the original open across the native dialog in case ASR finishes.
+        let source = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+        let Some(target) = app
+            .dialog()
+            .file()
+            .set_title("Сохранить копию записи")
+            .set_file_name(format!("svodka-{}.wav", &recording_id[..8]))
+            .add_filter("WAV", &["wav"])
+            .blocking_save_file()
+        else {
+            return Ok(false);
+        };
+        let target = target.into_path().map_err(|e| e.to_string())?;
+        save_wav_copy(source, &target, &app.state::<Backend>().data_dir)?;
+        Ok(true)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn save_wav_copy(
+    mut source: std::fs::File,
+    target: &std::path::Path,
+    data: &std::path::Path,
+) -> Result<(), String> {
+    let dir = target
+        .parent()
+        .ok_or("Не удалось определить папку сохранения.")?;
+    let dir = dir.canonicalize().map_err(|e| e.to_string())?;
+    if dir.starts_with(data.canonicalize().map_err(|e| e.to_string())?) {
+        return Err("Выберите папку вне хранилища приложения.".into());
+    }
+    let mut copy = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
+    std::io::copy(&mut source, copy.as_file_mut()).map_err(|e| e.to_string())?;
+    copy.as_file().sync_all().map_err(|e| e.to_string())?;
+    copy.persist(target).map_err(|e| e.error.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn export_transcription(
     app: AppHandle,
     source: Source,
@@ -336,6 +391,20 @@ fn save_export(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wav_export_survives_managed_cleanup_and_cannot_replace_internal_files() {
+        let data = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let path = data.path().join("managed.wav");
+        let target = outside.path().join("copy.wav");
+        std::fs::write(&path, b"synthetic meeting").unwrap();
+        let open = || std::fs::File::open(&path).unwrap();
+        assert!(save_wav_copy(open(), &path, data.path()).is_err());
+        save_wav_copy(open(), &target, data.path()).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(std::fs::read(target).unwrap(), b"synthetic meeting");
+    }
 
     #[test]
     fn legacy_preserves_colons_and_estimates_duration() {
