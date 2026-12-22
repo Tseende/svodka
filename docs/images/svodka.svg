@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     id="still" width="1200" height="320" viewBox="0 0 1200 320" role="img" aria-labelledby="name description">
+  <title id="name">svodka</title>
+  <desc id="description">Waveform of the Russian speech sample 01-mono.ogg, from 1.858 to 6.142 seconds.</desc>
+  <!-- Waveform derived from FLEURS (Alexis Conneau et al., CC BY 4.0).
+       Source and credits: ../../desktop/src-tauri/tests/fixtures/gigaam/README.md -->
+  <style>
+    .position { transform: translateX(276px); }
+    :target .position, :target .lit { animation: none; }
+    @media (prefers-reduced-motion: no-preference) {
+      .position { animation: play 8s linear infinite; }
+      .lit { animation: fade 8s linear infinite; }
+      @keyframes play {
+        0%, 24% { transform: translateX(276px); }
+        49% { transform: translateX(520px); }
+        50% { transform: translateX(-8px); }
+        79%, 100% { transform: translateX(276px); }
+      }
+      @keyframes fade {
+        0%, 44%, 54%, 100% { opacity: 1; }
+        49%, 50% { opacity: 0; }
+      }
+    }
+  </style>
+  <defs>
+    <linearGradient id="ink" x2="1" y2=".6">
+      <stop stop-color="#18162c"/>
+      <stop offset=".6" stop-color="#262042"/>
+      <stop offset="1" stop-color="#19172e"/>
+    </linearGradient>
+    <radialGradient id="violet">
+      <stop stop-color="#9864ff" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#8156fc" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="blue">
+      <stop stop-color="#817aff" stop-opacity=".52"/>
+      <stop offset="1" stop-color="#523df2" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="echo" x2="1" y2="0">
+      <stop stop-color="#a48dfb" stop-opacity="0"/>
+      <stop offset=".44" stop-color="#b18afb"/>
+      <stop offset="1" stop-color="#9ab4ff"/>
+    </linearGradient>
+    <linearGradient id="past">
+      <stop stop-color="#f6ffcf"/>
+      <stop offset=".65" stop-color="#d8f875"/>
+      <stop offset="1" stop-color="#b6fc99"/>
+    </linearGradient>
+    <pattern id="dots" width="18" height="18" patternUnits="userSpaceOnUse">
+      <circle cx="9" cy="9" r="1" fill="#ddd7ff" opacity=".16"/>
+    </pattern>
+    <pattern id="ruler" width="64" height="14" patternUnits="userSpaceOnUse">
+      <path d="M.5 0v13m8-13v5m8-5v5m8-5v5m8-5v8m8-8v5m8-5v5m8-5v5" stroke="#cbc5f3"/>
+    </pattern>
+    <clipPath id="frame"><rect width="1200" height="320" rx="32"/></clipPath>
+    <clipPath id="played"><rect class="position" x="-540" y="-120" width="540" height="240"/></clipPath>
+    <path id="contour" d="M0 316C252 342 334 69 516 223S756 354 926 229 1119 45 1312 106"/>
+    <g id="lines">
+      <use xlink:href="#contour"/>
+      <use xlink:href="#contour" transform="translate(0 10) scale(1 .984)"/>
+      <use xlink:href="#contour" transform="translate(0 20) scale(1 .968)"/>
+      <use xlink:href="#contour" transform="translate(0 30) scale(1 .952)"/>
+      <use xlink:href="#contour" transform="translate(0 40) scale(1 .936)"/>
+    </g>
+    <!-- RMS of 65 consecutive windows, compressed for legibility. -->
+    <path id="wave" stroke-linecap="round" stroke-width="5" d="
+      M0 -54V54 M8 -93V93 M16 -49V49 M24 -9V9 M32 -49V49 M40 -46V46 M48 -45V45 M56 -87V87
+      M64 -57V57 M72 -20V20 M80 -13V13 M88 -10V10 M96 -38V38 M104 -8V8 M112 -7V7 M120 -55V55
+      M128 -57V57 M136 -12V12 M144 -16V16 M152 -37V37 M160 -27V27 M168 -14V14 M176 -12V12 M184 -10V10
+      M192 -26V26 M200 -36V36 M208 -34V34 M216 -38V38 M224 -32V32 M232 -20V20 M240 -12V12 M248 -35V35
+      M256 -36V36 M264 -72V72 M272 -31V31 M280 -13V13 M288 -8V8 M296 -12V12 M304 -44V44 M312 -37V37
+      M320 -17V17 M328 -48V48 M336 -42V42 M344 -11V11 M352 -36V36 M360 -16V16 M368 -17V17 M376 -14V14
+      M384 -16V16 M392 -10V10 M400 -7V7 M408 -29V29 M416 -50V50 M424 -11V11 M432 -23V23 M440 -40V40
+      M448 -51V51 M456 -21V21 M464 -6V6 M472 -6V6 M480 -47V47 M488 -22V22 M496 -13V13 M504 -5V5 M512 -4V4"/>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1200" height="320" fill="url(#ink)"/>
+    <ellipse cx="535" cy="374" rx="532" ry="267" fill="url(#violet)"/>
+    <ellipse cx="1044" cy="-36" rx="437" ry="270" fill="url(#blue)"/>
+    <rect x="540" width="660" height="320" fill="url(#dots)"/>
+    <g stroke="url(#echo)" fill="none" stroke-width="1" opacity=".26">
+      <use xlink:href="#lines" transform="translate(0 27)"/>
+      <use xlink:href="#lines" transform="translate(0 77) scale(1 .92)"/>
+      <use xlink:href="#lines" transform="translate(0 127) scale(1 .84)"/>
+      <use xlink:href="#lines" transform="translate(0 177) scale(1 .76)"/>
+      <use xlink:href="#lines" transform="translate(82 243) scale(1 -1)"/>
+      <use xlink:href="#lines" transform="translate(82 193) scale(1 -.92)"/>
+      <use xlink:href="#lines" transform="translate(82 143) scale(1 -.84)"/>
+    </g>
+    <!-- The first letter uses the two-colour stroke from the app icon. -->
+    <g transform="translate(65 101) scale(1.13)" fill="#f7f1ff">
+      <g fill="none" stroke-linecap="round" stroke-width="14">
+        <path stroke="#f7f1ff" d="M62 29H21a14.5 14.5 0 0 0 0 29h28a14.5 14.5 0 0 1 0 29H28"/>
+        <path stroke="#d8f875" d="M49 87H28"/>
+      </g>
+      <circle cx="7" cy="87" r="7" fill="#d8f875"/>
+      <path d="M72 23h18l18 51 18-51h18l-27 70H99Z"/>
+      <path fill-rule="evenodd" d="M178 21a37 37 0 1 0 0 74 37 37 0 1 0 0-74Zm0 15a20 22 0 1 0 0 44 20 22 0 1 0 0-44Z"/>
+      <path fill-rule="evenodd" d="M274 0h17v93h-17V84q-8 11-22 11c-19 0-33-16-33-37s14-37 33-37q14 0 22 11Zm-19 36a20 22 0 1 0 0 44 20 22 0 1 0 0-44Z"/>
+      <path d="M302 0h17v54l27-31h21l-28 31 30 39h-21l-21-28-8 9v19h-17Z"/>
+      <path fill-rule="evenodd" d="M420 23h17v70h-17V84q-8 11-22 11c-19 0-33-16-33-37s14-37 33-37q14 0 22 11Zm-19 13a20 22 0 1 0 0 44 20 22 0 1 0 0-44Z"/>
+    </g>
+    <g transform="translate(624 150)">
+      <use xlink:href="#wave" stroke="#c3b4ff"/>
+      <g class="lit">
+        <g clip-path="url(#played)"><use xlink:href="#wave" stroke="url(#past)"/></g>
+        <g class="position" fill="#edffb5">
+          <path d="M0-103V105" stroke="#eaffad" stroke-width="2"/>
+          <path d="M-8-109H8V-102L0-95-8-102Z"/>
+          <circle cy="105" r="4"/>
+        </g>
+      </g>
+      <rect y="112" width="513" height="14" fill="url(#ruler)" opacity=".6"/>
+      <g font-family="ui-monospace, Menlo, Consolas, monospace" font-size="15" fill="#e1dcff" letter-spacing="1">
+        <text y="143">00:01.858</text>
+        <text x="512" y="143" text-anchor="end">00:06.142</text>
+      </g>
+    </g>
+  </g>
+</svg>
