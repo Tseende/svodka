@@ -830,8 +830,15 @@ fn stereo_group_with_silent_system_keeps_microphone_and_warns() {
         assert_eq!(body["metadata"]["speaker_attribution"], "channel_based");
         assert_ne!(body["metadata"]["diarization_status"], "applied");
         let warnings = body["warnings"].as_array().unwrap();
-        assert!(warnings.iter().any(|warning| warning
-            == "В системном канале нет речи: удалённых участников разделить не удалось."));
+        for expected in [
+            "Нет речи в канале системного звука.",
+            "Не удалось разделить говорящих.",
+        ] {
+            assert!(
+                warnings.iter().any(|warning| warning == expected),
+                "Missing {expected:?} in {warnings:?}"
+            );
+        }
         let transcript = body["transcription"].as_str().unwrap();
         assert!(transcript.contains("Микрофон:"), "{transcript}");
         assert!(!transcript.contains("Собеседник"), "{transcript}");
