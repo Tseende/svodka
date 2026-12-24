@@ -20,6 +20,10 @@ pub(super) fn routes() -> Router<AppState> {
             "/api/history/{id}",
             get(detail).patch(rename).delete(delete),
         )
+        .route(
+            "/api/history/{id}/report",
+            post(retry_report).layer(DefaultBodyLimit::max(32 * 1024)),
+        )
         .route("/api/history/{id}/stats", get(conversation_stats))
         .route("/api/history/{id}/segments", get(history_segments))
         .route(
@@ -32,7 +36,12 @@ pub(super) fn routes() -> Router<AppState> {
         )
         .route("/api/analyses/{id}/variants", post(variant))
         .route("/api/analyses/{id}/chat", get(chat_history).post(chat))
-        .route("/api/glossary", get(glossary).put(save_glossary).layer(DefaultBodyLimit::max(MAX_FIELD)))
+        .route(
+            "/api/glossary",
+            get(glossary)
+                .put(save_glossary)
+                .layer(DefaultBodyLimit::max(MAX_FIELD)),
+        )
 }
 
 /// The user's dictionary: names and terms, with the wrong forms to replace.
@@ -45,15 +54,11 @@ async fn save_glossary(
     State(state): State<AppState>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
-    let entries: Vec<crate::glossary::Entry> = serde_json::from_value(
-        body.get("entries").cloned().unwrap_or(Value::Null),
-    )
-    .map_err(|_| ApiError::invalid("Проверьте формат словаря."))?;
+    let entries: Vec<crate::glossary::Entry> =
+        serde_json::from_value(body.get("entries").cloned().unwrap_or(Value::Null))
+            .map_err(|_| ApiError::invalid("Проверьте формат словаря."))?;
     crate::glossary::validate(&entries).map_err(ApiError::invalid)?;
-    let saved = state
-        .glossary
-        .save(&entries)
-        .map_err(ApiError::internal)?;
+    let saved = state.glossary.save(&entries).map_err(ApiError::internal)?;
     Ok(Json(json!({"status":"success","entries":saved})))
 }
 
@@ -63,23 +68,31 @@ async fn save(State(state): State<AppState>, form: Multipart) -> ApiResult<Json<
     let transcript_id = fields
         .remove("transcript_id")
         .map(|value| {
-            value.parse::<i64>().ok().filter(|id| *id > 0)
+            value
+                .parse::<i64>()
+                .ok()
+                .filter(|id| *id > 0)
                 .ok_or_else(|| ApiError::invalid("Некорректный ID расшифровки."))
         })
         .transpose()?;
     if fields.values().map(String::len).sum::<usize>() > MAX_FIELD {
-        return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE, "Данные формы слишком велики.".into()));
+        return Err(ApiError(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Данные формы слишком велики.".into(),
+        ));
     }
     if transcript_id.is_some() && encoded.is_some() {
-        return Err(ApiError::invalid("При добавлении отчёта используются сохранённые таймкоды."));
+        return Err(ApiError::invalid(
+            "При добавлении отчёта используются сохранённые таймкоды.",
+        ));
     }
     let segments = encoded.as_deref().and_then(|encoded| {
         if encoded.len() > MAX_FIELD {
             return None;
         }
-        serde_json::from_str::<Vec<Cue>>(encoded).ok().filter(|segments| {
-            segments.len() <= MAX_SEGMENTS && segments.iter().all(Cue::valid)
-        })
+        serde_json::from_str::<Vec<Cue>>(encoded)
+            .ok()
+            .filter(|segments| segments.len() <= MAX_SEGMENTS && segments.iter().all(Cue::valid))
     });
     let incomplete = encoded.is_some() && segments.is_none();
     if incomplete {
@@ -91,22 +104,35 @@ async fn save(State(state): State<AppState>, form: Multipart) -> ApiResult<Json<
         }
     }
     let analysis_type = fields["analysis_type"].as_str();
-    if !matches!(analysis_type, "Arbitrary" | "OneOnOne" | "TranscriptCleanup")
-        && !analysis_type.strip_prefix("Custom-")
-            .and_then(|id| id.parse::<i64>().ok())
-            .is_some_and(|id| id > 0 || crate::store::is_v4_template(id))
+    if !matches!(
+        analysis_type,
+        "Arbitrary" | "OneOnOne" | "TranscriptCleanup"
+    ) && !analysis_type
+        .strip_prefix("Custom-")
+        .and_then(|id| id.parse::<i64>().ok())
+        .is_some_and(|id| id > 0 || crate::store::is_v4_template(id))
     {
         return Err(ApiError::invalid("Некорректный тип отчёта."));
     }
-    if !matches!(fields["length_mode"].as_str(), "Bullet" | "Short" | "Medium" | "Long" | "Standard") {
+    if !matches!(
+        fields["length_mode"].as_str(),
+        "Bullet" | "Short" | "Medium" | "Long" | "Standard"
+    ) {
         return Err(ApiError::invalid("Некорректный объём отчёта."));
     }
-    if fields.get("source_kind").is_some_and(|kind| !matches!(kind.as_str(), "audio" | "text")) {
+    if fields
+        .get("source_kind")
+        .is_some_and(|kind| !matches!(kind.as_str(), "audio" | "text"))
+    {
         return Err(ApiError::invalid("Некорректный тип источника."));
     }
     let report_empty = fields["analysis_result"].trim().is_empty();
     if report_empty {
-        if transcript_id.is_some() || !fields.get("transcription").is_some_and(|text| !text.trim().is_empty()) {
+        if transcript_id.is_some()
+            || !fields
+                .get("transcription")
+                .is_some_and(|text| !text.trim().is_empty())
+        {
             return Err(ApiError::invalid("Нужен текст отчёта или расшифровки."));
         }
         fields.insert("analysis_result".into(), String::new());
@@ -136,26 +162,60 @@ async fn save(State(state): State<AppState>, form: Multipart) -> ApiResult<Json<
             "report_word_count" | "diarization_speakers" => json!(text
                 .parse::<i64>()
                 .map_err(|_| ApiError::invalid(format!("Invalid number: {name}")))?),
-            "report_was_compressed" | "report_was_truncated" => json!(flag(&fields, name)?),
+            "transcription_partial" | "report_was_compressed" | "report_was_truncated" => {
+                json!(flag(&fields, name)?)
+            }
             _ => json!(text),
         };
         row.insert(name.clone(), item);
     }
+    // Older clients may save a text report in a separate request. A route is
+    // diagnostic metadata, not permission. Never trust a client-supplied URL,
+    // revision or secret; keep unknown provenance NULL instead of fabricating it.
+    row.remove("report_route");
+    row.remove("cleanup_route");
+    row.remove("capture_partial");
+    if !report_empty {
+        if let (Some(model), Some(receipt)) = (
+            fields.get("analysis_model_used"),
+            fields
+                .get("text_route")
+                .and_then(|v| serde_json::from_str::<Value>(v).ok()),
+        ) {
+            let config = state.settings.config()?;
+            if let Ok(route) = providers::resolve_route(&config.provider, model) {
+                let canonical = json!(route);
+                if canonical == receipt {
+                    row.insert("report_route".into(), canonical);
+                }
+            }
+        }
+    }
     if let Some(id) = transcript_id {
-        let updated = state.database(move |db| db.attach_report(id, &Value::Object(row))).await?;
+        let updated = state
+            .database(move |db| db.attach_report(id, &Value::Object(row)))
+            .await?;
         if !updated {
-            return Err(ApiError(StatusCode::CONFLICT, "Не удалось обновить запись расшифровки.".into()));
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Не удалось обновить запись расшифровки.".into(),
+            ));
         }
         return Ok(Json(json!({"status":"success","id":id})));
     }
     let id = state
-        .database(move |db| db.save_analysis_with_segments(&Value::Object(row), &segments.unwrap_or_default()))
+        .database(move |db| {
+            db.save_analysis_with_segments(&Value::Object(row), &segments.unwrap_or_default())
+        })
         .await?;
-    Ok(Json(json!({"status":"success","id":id,"segments_saved":!incomplete})))
+    Ok(Json(
+        json!({"status":"success","id":id,"segments_saved":!incomplete}),
+    ))
 }
 
 #[derive(Deserialize)]
 struct HistoryQuery {
+    oldest: Option<bool>,
     limit: Option<i64>,
     offset: Option<i64>,
     q: Option<String>,
@@ -171,6 +231,7 @@ async fn history(
                 query.limit.unwrap_or(50).clamp(1, 200),
                 query.offset.unwrap_or_default().max(0),
                 query.q.as_deref(),
+                query.oldest.unwrap_or(false),
             )
         })
         .await?;
@@ -214,14 +275,18 @@ async fn conversation_stats(
         })
         .await?
         .ok_or_else(|| ApiError::not_found("Запись не найдена."))?;
-    Ok(Json(json!({"status":"success","stats":crate::stats::summary(&cues)})))
+    Ok(Json(
+        json!({"status":"success","stats":crate::stats::summary(&cues)}),
+    ))
 }
 
 async fn history_segments(
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Value>> {
-    let segments = state.database(move |db| db.get_indexed_segments(id)).await?;
+    let segments = state
+        .database(move |db| db.get_indexed_segments(id))
+        .await?;
     Ok(Json(json!({"segments": segments})))
 }
 
@@ -242,11 +307,17 @@ async fn detail(State(state): State<AppState>, Path(id): Path<i64>) -> ApiResult
         "unavailable"
     } else if state.database(move |db| db.has_segments(id)).await? {
         "exact"
-    } else if record["transcription"].as_str().is_some_and(export::has_legacy_timecodes) {
+    } else if record["transcription"]
+        .as_str()
+        .is_some_and(export::has_legacy_timecodes)
+    {
         "approximate"
     } else {
         "unavailable"
     };
+    if let Some(map) = record.as_object_mut() {
+        map.remove("worker_token");
+    }
     record["subtitle_timing"] = json!(subtitles);
     Ok(Json(json!({"status":"success","analysis":record})))
 }
@@ -274,8 +345,18 @@ async fn rename(
 }
 
 async fn delete(State(state): State<AppState>, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
-    if !state.database(move |db| db.delete_analysis(id)).await? {
-        return Err(missing());
+    match state
+        .database(move |db| db.delete_analysis_if_idle(id))
+        .await?
+    {
+        None => {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Расшифровка ещё выполняется.".into(),
+            ))
+        }
+        Some(false) => return Err(missing()),
+        Some(true) => (),
     }
     Ok(Json(
         json!({"status":"success","message":"Analysis deleted"}),
@@ -344,6 +425,53 @@ async fn delete_template(
     Ok(StatusCode::NO_CONTENT)
 }
 
+async fn retry_report(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(body): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    let record = analysis(&state, id).await?;
+    let mut fields = super::Fields::new();
+    for key in ["analysis_type", "length_mode", "analysis_model"] {
+        // Never use a previous connection/model to silently authorize another request.
+        if let Some(v) = body[key].as_str().or_else(|| {
+            if key == "analysis_model" {
+                None
+            } else {
+                record[key].as_str()
+            }
+        }) {
+            fields.insert(key.into(), v.into());
+        }
+    }
+    let config = state.settings.config()?;
+    let report = super::ReportRequest::from_fields(&state, &fields, &config).await?;
+    super::require_text_route(&config, &report.model, body.get("confirmed_text_route"))?;
+    let token = uuid::Uuid::new_v4().to_string();
+    // Claim and execute inside the same detached task. A disconnected HTTP caller
+    // must not strand a pending report between those operations.
+    tokio::spawn(async move{
+        let tok=token.clone();
+        let text=state.database(move|db| db.begin_saved_report(id,&tok)).await?
+            .ok_or_else(||ApiError(StatusCode::CONFLICT,"Отчёт уже запрошен, готов или текста больше нет.".into()))?;
+        match tokio::time::timeout(std::time::Duration::from_secs(600),report.execute_saved(&state,&config,&text)).await {
+            Ok(Ok(execution))=>{
+                let meta=report.metadata(&execution);
+                let (data,content)=(meta.clone(),execution.content.clone());
+                if !state.database(move|db|db.finish_saved_report(id,&token,&content,&data)).await?{
+                    return Err(ApiError(StatusCode::CONFLICT,"Запись изменилась.".into()));
+                }
+                Ok(Json(json!({"status":"success","history_id":id,"analysis":execution.content,"report_status":"ready","metadata":meta})))
+            },
+            other=>{
+                let code=if other.is_err(){"timeout"}else{"provider_unavailable"};
+                state.database(move|db|db.fail_saved_report(&token,code)).await?;
+                Err(ApiError::unavailable("Отчёт не сформирован. Текст расшифровки сохранён.".into()))
+            }
+        }
+    }).await.map_err(ApiError::internal)?
+}
+
 async fn variant(
     State(app): State<AppState>,
     Path(id): Path<i64>,
@@ -356,8 +484,14 @@ async fn variant(
         Some(_) => return Err(ApiError::bad_request("Invalid variant type")),
         None => return Err(ApiError::invalid("variant_type is required")),
     };
-    let record = analysis(&app, id).await?;
-    if !flag(&fields, "force")? {
+    let force = flag(&fields, "force")?;
+    let cache_only = flag(&fields, "cache_only")?;
+    if force && cache_only {
+        return Err(ApiError::bad_request(
+            "Нельзя одновременно запросить кэш и создать новый вариант.",
+        ));
+    }
+    if !force {
         if let Some(cached) = app
             .database(move |db| db.get_variant(id, kind, Some(VARIANT_PROMPT_VERSION)))
             .await?
@@ -368,8 +502,16 @@ async fn variant(
         }
     }
 
+    let confirmed = fields
+        .get("confirmed_text_route")
+        .and_then(|r| serde_json::from_str(r).ok());
+    if cache_only || confirmed.is_none() {
+        return Err(ApiError::route_confirmation());
+    }
     let config = app.settings.config()?;
-    let model = config.model(record["analysis_model_requested"].as_str())?;
+    let model = config.model(None)?;
+    super::require_text_route(&config, &model, confirmed.as_ref())?;
+    let record = analysis(&app, id).await?;
     let result = providers::variant(
         &config.provider,
         kind,
@@ -380,6 +522,7 @@ async fn variant(
     .await
     .map_err(ApiError::unavailable)?;
     let data = json!({
+        "text_route":result.route,
         "content": result.content.trim(),
         "model_requested": result.requested_model,
         "model_used": result.used_model,
@@ -405,18 +548,19 @@ async fn chat(
     Path(id): Path<i64>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
-    let record = analysis(&app, id).await?;
     let message = body["message"]
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| ApiError::invalid("Сообщение не может быть пустым"))?
         .to_owned();
+    let config = app.settings.config()?;
+    let model = config.model(Some(&config.chat_model))?;
+    super::require_text_route(&config, &model, body.get("confirmed_text_route"))?;
+    let record = analysis(&app, id).await?;
     let recent = app.database(move |db| db.get_chat_history(id, 18)).await?;
     let history: Vec<ChatMessage> =
         serde_json::from_value(json!(recent)).map_err(ApiError::internal)?;
-    let config = app.settings.config()?;
-    let model = config.model(Some(&config.chat_model))?;
     let response = providers::chat(
         &config.provider,
         record["transcription"].as_str(),
@@ -437,9 +581,10 @@ async fn chat(
     let reply = response.content.trim().to_owned();
     let stored_reply = reply.clone();
     let stored_model = response.used_model.clone();
+    let route = json!(&response.route).to_string();
     let count = app
         .database(move |db| {
-            if !db.save_chat_exchange(id, &message, &stored_reply, &stored_model)? {
+            if !db.save_chat_with_route(id, &message, &stored_reply, &stored_model, Some(&route))? {
                 return Ok(None);
             }
             Ok(Some(db.get_chat_history(id, 50)?.len()))
@@ -447,6 +592,6 @@ async fn chat(
         .await?
         .ok_or_else(missing)?;
     Ok(Json(
-        json!({"reply":reply,"model_used":response.used_model,"messages_count":count}),
+        json!({"reply":reply,"text_route":response.route,"model_used":response.used_model,"messages_count":count}),
     ))
 }

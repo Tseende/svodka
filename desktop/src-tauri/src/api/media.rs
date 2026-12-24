@@ -12,6 +12,8 @@ use std::{
 use uuid::Uuid;
 
 const NO_SPEECH: &str = "Не удалось расшифровать запись: в ней не найдено речи. Проверьте, что микрофон и системный звук реагируют в «Проверить звук».";
+// Allow resuming after the UI's one-hour polling window.
+const AUDIO_JOB_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
 const FETCHED_JOB_RETENTION: Duration = Duration::from_secs(900);
 const UNFETCHED_JOB_RETENTION: Duration = Duration::from_secs(7200);
 
@@ -179,9 +181,14 @@ pub(super) async fn analyze_audio(
     form: Multipart,
 ) -> ApiResult<Response> {
     let (fields, upload) = read_audio_upload(form).await?;
-    analyze_uploaded_audio(state, fields, upload, None)
+    let (send, recv) = tokio::sync::oneshot::channel();
+    // Legacy synchronous callers use the same physical capacity, deadline and durable
+    // checkpoint as polling clients. Disconnecting does not drop a pending report.
+    let _accepted = tokio::spawn(start_job_inner(state, fields, upload, None, Some(send)))
         .await
-        .map(|(status, body)| (status, Json(body)).into_response())
+        .map_err(ApiError::internal)??;
+    let (status, body) = recv.await.map_err(ApiError::internal)??;
+    Ok((status, Json(body)).into_response())
 }
 
 pub(super) async fn start_audio_job(
@@ -189,7 +196,7 @@ pub(super) async fn start_audio_job(
     form: Multipart,
 ) -> ApiResult<impl IntoResponse> {
     let (fields, upload) = read_audio_upload(form).await?;
-    queue_audio_job(state, fields, upload)
+    queue_audio_job(state, fields, upload).await
 }
 
 pub(super) async fn start_recording_job(
@@ -197,21 +204,177 @@ pub(super) async fn start_recording_job(
     RoutePath(id): RoutePath<String>,
     Json(fields): Json<Fields>,
 ) -> ApiResult<impl IntoResponse> {
-    let file = super::recording_file(&state, id).await?;
-    queue_audio_job(state, fields, Upload { name: "recording.wav".into(), file })
+    let mut fields = fields;
+    // Determine persistence from the actual source, never trust source_kind from JSON.
+    if value(&fields, "source_kind", "") == "dictation" {
+        let file = super::recording_file(&state, id).await?;
+        return queue_audio_job(
+            state,
+            fields,
+            Upload {
+                name: "dictation.wav".into(),
+                file: InputAudio::Temporary(file),
+            },
+        )
+        .await;
+    }
+    fields.insert("source_kind".into(), "call_recording".into());
+    let for_path = id.clone();
+    let (path, local_context) = state
+        .database(move |db| {
+            let path = db.draft_audio_path(&for_path)?;
+            if path.is_none() {
+                db.mark_missing_draft_audio(&for_path)?;
+            }
+            Ok((path, db.draft_local_context(&for_path)?))
+        })
+        .await?;
+    let path = path
+        .ok_or_else(|| ApiError::not_found("Аудиозапись недоступна или её текст уже сохранён."))?;
+    // Only the two local recording characteristics may be inherited. A previous
+    // transcription mode, cloud action or consent can never be restored here.
+    if let Some((layout, count)) = local_context {
+        fields.entry("speaker_layout".into()).or_insert(layout);
+        fields
+            .entry("participant_count".into())
+            .or_insert_with(|| count.to_string());
+    }
+    start_job(
+        state,
+        fields,
+        Upload {
+            name: "recording.wav".into(),
+            file: InputAudio::Draft(path),
+        },
+        Some(id),
+    )
+    .await
 }
 
-fn queue_audio_job(state: AppState, fields: Fields, upload: Upload) -> ApiResult<impl IntoResponse> {
+type DraftAttempt = (String, String);
+type Queued = (StatusCode, Json<Value>);
+
+async fn queue_audio_job(state: AppState, fields: Fields, upload: Upload) -> ApiResult<Queued> {
+    start_job(state, fields, upload, None).await
+}
+
+async fn start_job(
+    state: AppState,
+    fields: Fields,
+    upload: Upload,
+    draft: Option<String>,
+) -> ApiResult<Queued> {
+    // Losing the HTTP caller while SQLite is reserving a draft must not strand that reservation.
+    tokio::spawn(start_job_inner(state, fields, upload, draft, None))
+        .await
+        .map_err(ApiError::internal)?
+}
+async fn start_job_inner(
+    state: AppState,
+    fields: Fields,
+    upload: Upload,
+    draft: Option<String>,
+    completion: Option<tokio::sync::oneshot::Sender<AudioResult>>,
+) -> ApiResult<Queued> {
+    if let Some(model) = fields.get("analysis_model") {
+        state.settings.config()?.model(Some(model))?;
+    }
+    if fields
+        .get("transcription_model")
+        .is_some_and(|s| !settings::WHISPER_MODELS.contains(&s.as_str()))
+    {
+        return Err(ApiError::bad_request("Неизвестная модель расшифровки."));
+    }
     let jobs = state.audio_jobs.clone();
     let id = jobs.start()?;
+    let draft = if let Some(draft_id) = draft {
+        let owned = draft_id.clone();
+        let intent = json!(&fields);
+        match state
+            .database(move |db| db.begin_draft_attempt(&owned, &intent))
+            .await
+        {
+            Ok(Some(attempt)) => Some((draft_id, attempt)),
+            other => {
+                let error = match other {
+                    Err(e) => e,
+                    _ => ApiError(
+                        StatusCode::CONFLICT,
+                        "Запись уже обрабатывается или недоступна для повтора.".into(),
+                    ),
+                };
+                jobs.finish(&id, Err(error.clone()));
+                return Err(error);
+            }
+        }
+    } else {
+        None
+    };
     let worker_id = id.clone();
     tokio::spawn(async move {
-        let result = tokio::spawn(analyze_uploaded_audio(state, fields, upload, Some(worker_id.clone())))
-            .await
-            .unwrap_or_else(|error| Err(ApiError::internal(error)));
-        jobs.finish(&worker_id, result);
+        let work = analyze_uploaded_audio(
+            state.clone(),
+            fields,
+            upload,
+            Some(worker_id.clone()),
+            draft.clone(),
+        );
+        let limit = AUDIO_JOB_TIMEOUT;
+        #[cfg(test)]
+        let limit = state.test_audio_timeout.unwrap_or(limit);
+        let res = bounded_job(work, limit).await;
+        if let Err(e) = &res {
+            let code = if e.0 == StatusCode::GATEWAY_TIMEOUT {
+                "timeout"
+            } else {
+                "transcription_failed"
+            };
+            let token = worker_id.clone();
+            // Revoke writes before releasing the *logical* slot. Blocking inference holds its own permit.
+            if state
+                .database(move |db| {
+                    if let Some((id, attempt)) = draft {
+                        db.fail_draft_attempt(&id, &attempt, code)?;
+                    }
+                    db.fail_saved_report(&token, code)
+                })
+                .await
+                .is_err()
+            {
+                log::warn!("Failed to persist a terminal audio-job state");
+            }
+        }
+        if let Some(send) = completion {
+            if !send.is_closed() {
+                let _ = send.send(res.clone());
+            }
+        }
+        jobs.finish(&worker_id, res);
     });
     Ok((StatusCode::ACCEPTED, Json(json!({"job_id":id}))))
+}
+
+async fn bounded_job(
+    work: impl std::future::Future<Output = AudioResult> + Send + 'static,
+    limit: Duration,
+) -> AudioResult {
+    match tokio::spawn(tokio::time::timeout(limit, work)).await {
+        Ok(Ok(response)) => response,
+        Ok(Err(_)) => Err(ApiError(
+            StatusCode::GATEWAY_TIMEOUT,
+            "Истекло время обработки аудио. Откройте сохранённую запись в истории.".into(),
+        )),
+        Err(error) => Err(ApiError::internal(error)),
+    }
+}
+#[cfg(test)]
+async fn run_audio_job(
+    jobs: &AudioJobs,
+    id: &str,
+    work: impl std::future::Future<Output = AudioResult> + Send + 'static,
+    limit: Duration,
+) {
+    jobs.finish(id, bounded_job(work, limit).await)
 }
 
 pub(super) async fn audio_job_status(
@@ -242,8 +405,15 @@ async fn read_audio_upload(form: Multipart) -> ApiResult<(Fields, Upload)> {
     Ok((fields, upload))
 }
 
-async fn analyze_uploaded_audio(state: AppState, fields: Fields, upload: Upload, job_id: Option<String>) -> AudioResult {
-    let update = |change: fn(&mut AudioProgress)| state.audio_jobs.update(job_id.as_deref(), change);
+async fn analyze_uploaded_audio(
+    state: AppState,
+    fields: Fields,
+    upload: Upload,
+    job_id: Option<String>,
+    draft: Option<DraftAttempt>,
+) -> AudioResult {
+    let update =
+        |change: fn(&mut AudioProgress)| state.audio_jobs.update(job_id.as_deref(), change);
     let mode = value(&fields, "transcription_mode", "local");
     let layout = value(&fields, "speaker_layout", "mixed");
     if !["local", "cloud"].contains(&mode) {
@@ -253,7 +423,9 @@ async fn analyze_uploaded_audio(state: AppState, fields: Fields, upload: Upload,
         return Err(ApiError::bad_request("Invalid speaker layout"));
     }
     let stereo = layout != "mixed";
-    let only = flag(&fields, "transcribe_only")?;
+    // Omission does not authorize an outbound text request.
+    let only = !fields.contains_key("transcribe_only") || flag(&fields, "transcribe_only")?;
+    let cleanup = flag(&fields, "cleanup_transcript")?;
     let is_call = value(&fields, "source_kind", "") == "call_recording";
     let participant_count = if is_call {
         value(&fields, "participant_count", "2")
@@ -267,13 +439,34 @@ async fn analyze_uploaded_audio(state: AppState, fields: Fields, upload: Upload,
     };
     let config = state.settings.config()?;
     if mode == "cloud" && config.provider.openrouter_api_key.is_empty() {
-        return Err(ApiError::bad_request("Для облачной расшифровки подключите OpenRouter."));
+        return Err(ApiError::bad_request(
+            "Для облачной расшифровки подключите OpenRouter.",
+        ));
     }
-    let report = if only {
-        None
-    } else {
-        Some(ReportRequest::from_fields(&state, &fields, &config).await?)
-    };
+    if mode == "cloud" {
+        if !flag(&fields, "confirm_cloud_audio")? {
+            return Err(ApiError::bad_request(
+                "Подтвердите отправку аудио на облачную расшифровку.",
+            ));
+        }
+        let expected = config
+            .cloud_audio_route()
+            .ok_or_else(|| ApiError::bad_request("Облачное подключение не настроено."))?;
+        let sent = fields
+            .get("cloud_audio_route")
+            .and_then(|v| serde_json::from_str::<settings::CloudAudioRoute>(v).ok());
+        if sent.as_ref() != Some(&expected) {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Маршрут облачной расшифровки изменился или не подтверждён. Аудио не отправлено."
+                    .into(),
+            ));
+        }
+    }
+    let confirmed = fields
+        .get("confirmed_text_route")
+        .and_then(|s| serde_json::from_str::<Value>(s).ok());
+    let token = job_id.clone().unwrap_or_else(|| Uuid::new_v4().to_string());
     let start = Instant::now();
     let upload = Arc::new(upload);
     let dictation = value(&fields, "source_kind", "") == "dictation";
@@ -291,6 +484,18 @@ async fn analyze_uploaded_audio(state: AppState, fields: Fields, upload: Upload,
         None
     };
     update(|progress| progress.phase = AudioPhase::Transcribing);
+    let speaker_permit = if diarization_mode.is_some() {
+        Some(
+            state
+                .native_speaker_slots
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(ApiError::internal)?,
+        )
+    } else {
+        None
+    };
     let diarization = diarization_mode.map(|mode| {
         let service = state.diarization.clone();
         let ffmpeg = state.ffmpeg.clone();
@@ -299,7 +504,10 @@ async fn analyze_uploaded_audio(state: AppState, fields: Fields, upload: Upload,
         let jobs = state.audio_jobs.clone();
         let job_id = job_id.clone();
         let task = tokio::task::spawn_blocking(move || -> Result<(Diarization, f64), String> {
-            jobs.update(job_id.as_deref(), |progress| progress.speakers = Some(SpeakerProgress::Running));
+            let _permit = speaker_permit;
+            jobs.update(job_id.as_deref(), |progress| {
+                progress.speakers = Some(SpeakerProgress::Running)
+            });
             let run = (|| {
                 let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
                 let wav = dir.path().join("diarization.wav");
@@ -432,21 +640,241 @@ async fn analyze_uploaded_audio(state: AppState, fields: Fields, upload: Upload,
                 .to_owned(),
         );
     }
-    if should_correct_audio(&fields, &config.provider)? {
-        match correct_audio_segments(&config.provider, &result.segments).await {
-            Ok(corrected) => {
-                for (segment, text) in result.segments.iter_mut().zip(corrected) {
-                    segment.text = text;
-                }
+    let (mut transcript, mut cues) =
+        render_transcript(&result.segments, stereo, diarized, dictation, &mut warnings);
+    // Near-miss words for review. Nothing is changed here: the user decides whether a
+    // short abbreviation really is the dictionary term.
+    let segments = result.segments.clone();
+    let suggestions = tokio::task::spawn_blocking(move || {
+        crate::glossary::suggest(
+            segments.iter().map(|segment| segment.text.as_str()),
+            &dictionary,
+        )
+        .into_iter()
+        .map(|(found, correct)| json!({"found": found, "suggested": correct}))
+        .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(ApiError::internal)?;
+    let stats = crate::stats::summary(&cues);
+    let attribution = if diarized {
+        if diarization_result
+            .as_ref()
+            .is_some_and(|(mode, _)| *mode == DiarizationMode::CallStereo)
+        {
+            "diarization_channels"
+        } else {
+            "diarization"
+        }
+    } else if stereo {
+        "channel_based"
+    } else {
+        "mixed"
+    };
+    let speakers = diarization_result.as_ref().map(|(_, run)| {
+        run.turns
+            .iter()
+            .map(|turn| turn.speaker)
+            .max()
+            .map_or(0, |max| max + 1)
+    });
+    let capture_partial = if let Some((id, attempt)) = draft.clone() {
+        state
+            .database(move |db| db.draft_capture_partial(&id, &attempt))
+            .await?
+    } else {
+        None
+    };
+    if capture_partial == Some(true) {
+        warnings.push(
+            "Запись созвона завершилась досрочно. Часть разговора могла не попасть в аудиофайл."
+                .into(),
+        );
+    }
+    let metadata = json!({
+        "transcription_partial":result.partial, "capture_partial":capture_partial, "original_filename":upload.name, "transcription_requested_mode":mode,
+        "transcription_used_mode":result.used_mode, "transcription_engine":result.engine,
+        "transcription_elapsed_seconds":(start.elapsed().as_secs_f64()*1000.0).round()/1000.0,
+        "transcription_cost_usd":result.cost, "transcription_fallback_reason":result.fallback,
+        "speaker_attribution":attribution,
+        "diarization_status":diarization_status,
+        "diarization_failure_reason":diarization_reason,
+        "diarization_model":if diarized { diarization_mode.map(|_| state.diarization.model_name()) } else { None },
+        "diarization_speakers":speakers,
+        "diarization_elapsed_seconds":diarization_elapsed,
+        "diarization_backend":diarization_backend,
+        "gigaam_backend":result.device,
+        "transcription_models_used":result.models.join(", ")
+    });
+    if dictation {
+        // Dictation is an ephemeral tool; never persist its audio or transcript.
+        return Ok((
+            StatusCode::OK,
+            json!({"status":"success","transcription":transcript,"segments":cues,"stats":stats,"suggestions":suggestions,"warnings":warnings,"metadata":metadata}),
+        ));
+    }
+    let mut row = metadata.clone();
+    row["analysis_type"] = json!(value(&fields, "analysis_type", "Arbitrary"));
+    row["length_mode"] = json!(value(&fields, "length_mode", "Medium"));
+    row["analysis_result"] = json!("");
+    row["source_kind"] = json!("audio");
+    row["transcription"] = json!(&transcript);
+    row["transcript_warnings"] = json!(&warnings);
+    let work_draft = draft.clone();
+    let db_token = token.clone();
+    let raw_cues = cues.clone();
+    let history_id = state
+        .database(move |db| {
+            db.checkpoint_transcript(
+                &row,
+                &raw_cues,
+                work_draft
+                    .as_ref()
+                    .map(|(id, attempt)| (id.as_str(), attempt.as_str())),
+                &db_token,
+                !only,
+            )
+        })
+        .await?
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::CONFLICT,
+                "Эта попытка уже завершена или запись удалена.".into(),
+            )
+        })?;
+    if !result.partial {
+        if let Some((id, _)) = draft {
+            if state
+                .database(move |db| db.cleanup_completed_draft(&id))
+                .await
+                .is_err()
+            {
+                warnings.push(
+                    "Текст сохранён. Локальная копия аудио будет очищена при следующем запуске."
+                        .into(),
+                );
             }
-            Err(_) => warnings.push("Не удалось исправить текст. Сохранена исходная расшифровка.".into()),
         }
     }
-    let cues: Vec<_> = if result.segments.len() <= crate::export::MAX_SEGMENTS {
-        let cues: Vec<_> = result.segments.iter()
+    // Before optional remote editing, the original is already committed and searchable.
+    if value(&fields, "source_kind", "") != "dictation" && cleanup {
+        let cleaned = async {
+            let current = state.settings.config()?;
+            let route = require_text_route(
+                &current,
+                &current.provider.cleanup_model,
+                confirmed.as_ref(),
+            )?;
+            let corrected = correct_audio_segments(&current.provider, &result.segments)
+                .await
+                .map_err(ApiError::unavailable)?;
+            for (s, text) in result.segments.iter_mut().zip(corrected) {
+                s.text = text;
+            }
+            let (new_text, new_cues) =
+                render_transcript(&result.segments, stereo, diarized, false, &mut Vec::new());
+            let (text, cs, tok) = (new_text.clone(), new_cues.clone(), token.clone());
+            let ok = state
+                .database(move |db| {
+                    db.save_corrected_checkpoint(history_id, &tok, &text, &cs, &json!(route))
+                })
+                .await?;
+            if !ok {
+                return Err(ApiError(StatusCode::CONFLICT, "Запись изменилась.".into()));
+            }
+            Ok::<_, ApiError>((new_text, new_cues))
+        }
+        .await;
+        match cleaned {
+            Ok((text, cs)) => {
+                transcript = text;
+                cues = cs;
+            }
+            Err(error) => {
+                if error.0 == StatusCode::CONFLICT && !only {
+                    warnings.push("Подтверждение облачной правки недействительно.".into());
+                }
+                warnings
+                    .push("Текст не исправлен. В истории сохранена исходная расшифровка.".into());
+            }
+        }
+    }
+    let mut body = json!({"status":"success","history_id":history_id,"report_status":"not_requested","transcription":transcript,"segments":cues,
+        "stats":crate::stats::summary(&cues),"suggestions":suggestions,"warnings":warnings,"metadata":metadata});
+    if only {
+        return Ok((StatusCode::OK, body));
+    }
+    update(|p| p.phase = AudioPhase::Reporting);
+    let run = async {
+        let current = state.settings.config()?;
+        let report = ReportRequest::from_fields(&state, &fields, &current).await?;
+        require_text_route(&current, &report.model, confirmed.as_ref())?;
+        let text = state
+            .database(move |db| db.get_analysis(history_id))
+            .await?
+            .and_then(|row| row["transcription"].as_str().map(str::to_owned))
+            .ok_or_else(|| ApiError::not_found("Запись удалена."))?;
+        let execution = report.execute_saved(&state, &current, &text).await?;
+        let meta = report.metadata(&execution);
+        let (tok, content, data) = (token.clone(), execution.content.clone(), meta.clone());
+        if !state
+            .database(move |db| db.finish_saved_report(history_id, &tok, &content, &data))
+            .await?
+        {
+            return Err(ApiError(StatusCode::CONFLICT, "Запись изменилась.".into()));
+        }
+        Ok::<_, ApiError>((execution, meta))
+    }
+    .await;
+    match run {
+        Ok((execution, meta)) => {
+            body["metadata"]
+                .as_object_mut()
+                .unwrap()
+                .extend(meta.as_object().unwrap().clone());
+            body["warnings"]
+                .as_array_mut()
+                .unwrap()
+                .extend(report_warnings(&execution).into_iter().map(Value::String));
+            body["analysis"] = json!(execution.content);
+            body["report_status"] = json!("ready");
+            Ok((StatusCode::OK, body))
+        }
+        Err(error) => {
+            let code = if matches!(error.0, StatusCode::CONFLICT | StatusCode::BAD_REQUEST) {
+                "route_changed"
+            } else {
+                "provider_unavailable"
+            };
+            state
+                .database(move |db| db.fail_saved_report(&token, code))
+                .await?;
+            body["status"] = json!("transcribed");
+            body["report_status"] = json!("failed");
+            body["report_error_code"] = json!(code);
+            body["detail"] = json!(if code == "route_changed" {
+                "Проверьте выбранное подключение. Текст сохранён."
+            } else {
+                "Отчёт не сформирован. Текст сохранён."
+            });
+            Ok((StatusCode::SERVICE_UNAVAILABLE, body))
+        }
+    }
+}
+
+fn render_transcript(
+    segments: &[Segment],
+    stereo: bool,
+    diarized: bool,
+    dictation: bool,
+    warnings: &mut Vec<String>,
+) -> (String, Vec<crate::export::Cue>) {
+    let cues: Vec<_> = if segments.len() <= crate::export::MAX_SEGMENTS {
+        let cues: Vec<_> = segments
+            .iter()
             .filter_map(crate::export::Cue::from_segment)
             .collect();
-        if cues.len() < result.segments.len() {
+        if cues.len() < segments.len() {
             warnings.push("У некоторых фрагментов нет точных таймкодов. Они доступны в текстовой расшифровке.".into());
         }
         cues
@@ -454,9 +882,9 @@ async fn analyze_uploaded_audio(state: AppState, fields: Fields, upload: Upload,
         warnings.push("Слишком много фрагментов для сохранения таймкодов.".into());
         Vec::new()
     };
-    if stereo || diarized {
+    let lines = if stereo || diarized {
         let mut merged: Vec<Segment> = Vec::new();
-        for segment in result.segments.drain(..) {
+        for segment in segments.iter().cloned() {
             if let Some(previous) = merged.last_mut() {
                 let same_speaker = if diarized {
                     previous.speaker.is_some() && previous.speaker == segment.speaker
@@ -474,11 +902,12 @@ async fn analyze_uploaded_audio(state: AppState, fields: Fields, upload: Upload,
             }
             merged.push(segment);
         }
-        result.segments = merged;
-    }
+        merged
+    } else {
+        segments.to_vec()
+    };
     let labelled = stereo || diarized;
-    let transcript = result
-        .segments
+    let transcript = lines
         .iter()
         .map(|s| {
             let text = s.text.trim();
@@ -513,88 +942,7 @@ async fn analyze_uploaded_audio(state: AppState, fields: Fields, upload: Upload,
         })
         .collect::<Vec<_>>()
         .join(if dictation { " " } else { "\n" });
-    // Near-miss words for review. Nothing is changed here: the user decides whether a
-    // short abbreviation really is the dictionary term.
-    let segments = std::mem::take(&mut result.segments);
-    let suggestions = tokio::task::spawn_blocking(move || {
-        crate::glossary::suggest(segments.iter().map(|segment| segment.text.as_str()), &dictionary)
-            .into_iter()
-            .map(|(found, correct)| json!({"found": found, "suggested": correct}))
-            .collect::<Vec<_>>()
-    })
-    .await
-    .map_err(ApiError::internal)?;
-    let stats = crate::stats::summary(&cues);
-    let attribution = if diarized {
-        if diarization_result
-            .as_ref()
-            .is_some_and(|(mode, _)| *mode == DiarizationMode::CallStereo)
-        {
-            "diarization_channels"
-        } else {
-            "diarization"
-        }
-    } else if stereo {
-        "channel_based"
-    } else {
-        "mixed"
-    };
-    let speakers = diarization_result.as_ref().map(|(_, run)| {
-        run.turns
-            .iter()
-            .map(|turn| turn.speaker)
-            .max()
-            .map_or(0, |max| max + 1)
-    });
-    let metadata = json!({
-        "original_filename":upload.name, "transcription_requested_mode":mode,
-        "transcription_used_mode":result.used_mode, "transcription_engine":result.engine,
-        "transcription_elapsed_seconds":(start.elapsed().as_secs_f64()*1000.0).round()/1000.0,
-        "transcription_cost_usd":result.cost, "transcription_fallback_reason":result.fallback,
-        "speaker_attribution":attribution,
-        "diarization_status":diarization_status,
-        "diarization_failure_reason":diarization_reason,
-        "diarization_model":if diarized { diarization_mode.map(|_| state.diarization.model_name()) } else { None },
-        "diarization_speakers":speakers,
-        "diarization_elapsed_seconds":diarization_elapsed,
-        "diarization_backend":diarization_backend,
-        "gigaam_backend":result.device,
-        "transcription_models_used":result.models.join(", ")
-    });
-    if let Some(report) = report {
-        update(|progress| progress.phase = AudioPhase::Reporting);
-        match report.execute(&config, &transcript).await {
-            Ok(execution) => {
-                let mut combined = report.metadata(&execution);
-                combined
-                    .as_object_mut()
-                    .unwrap()
-                    .extend(metadata.as_object().unwrap().clone());
-                let mut all_warnings = report_warnings(&execution);
-                all_warnings.extend(warnings);
-                Ok((
-                    StatusCode::OK,
-                    json!({"status":"success", "transcription":transcript, "analysis":execution.content, "segments":cues, "stats":stats, "suggestions":suggestions, "warnings":all_warnings, "metadata":combined}),
-                ))
-            }
-            Err(error) => Ok((
-                StatusCode::SERVICE_UNAVAILABLE,
-                json!({"status":"transcribed", "detail":error.1, "transcription":transcript, "segments":cues, "stats":stats, "suggestions":suggestions, "warnings":warnings, "metadata":metadata}),
-            )),
-        }
-    } else {
-        Ok((
-            StatusCode::OK,
-            json!({"status":"success", "transcription":transcript, "segments":cues, "stats":stats, "suggestions":suggestions, "warnings":warnings, "metadata":metadata}),
-        ))
-    }
-}
-
-fn should_correct_audio(fields: &Fields, provider: &providers::ProviderSettings) -> ApiResult<bool> {
-    Ok(value(fields, "source_kind", "") != "dictation"
-        && flag(fields, "cleanup_transcript")?
-        && (!provider.deepseek_api_key.trim().is_empty()
-            || !provider.openrouter_api_key.trim().is_empty()))
+    (transcript, cues)
 }
 
 // Apply the edit atomically. Numbered turns let us reject a merged, missing
@@ -608,7 +956,17 @@ async fn correct_audio_segments(
         let input = chunk
             .iter()
             .enumerate()
-            .map(|(i, segment)| format!("[{}] {}", i + 1, segment.text.split_whitespace().collect::<Vec<_>>().join(" ")))
+            .map(|(i, segment)| {
+                format!(
+                    "[{}] {}",
+                    i + 1,
+                    segment
+                        .text
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                )
+            })
             .collect::<Vec<_>>()
             .join("\n");
         let result = providers::cleanup_transcript(provider, &input).await?;
@@ -674,10 +1032,13 @@ fn attribute_speakers(segments: &mut [Segment], turns: &[SpeakerTurn], mode: Dia
     let mut turns: Vec<_> = turns.iter().collect();
     turns.sort_by(|a, b| a.start.total_cmp(&b.start));
     // Prefix maxima account for overlapping turns with different end times.
-    let latest_ends: Vec<_> = turns.iter().scan(f64::NEG_INFINITY, |end, turn| {
-        *end = end.max(turn.end);
-        Some(*end)
-    }).collect();
+    let latest_ends: Vec<_> = turns
+        .iter()
+        .scan(f64::NEG_INFINITY, |end, turn| {
+            *end = end.max(turn.end);
+            Some(*end)
+        })
+        .collect();
     for segment in segments {
         if mode == DiarizationMode::CallStereo && segment.channel == Some(0) {
             segment.speaker = Some("Микрофон".to_owned());
@@ -686,7 +1047,10 @@ fn attribute_speakers(segments: &mut [Segment], turns: &[SpeakerTurn], mode: Dia
         let duration = (segment.end - segment.start).max(0.001);
         let mut overlaps: Vec<(usize, f64)> = Vec::new();
         let first = latest_ends.partition_point(|end| *end <= segment.start);
-        for turn in turns[first..].iter().take_while(|turn| turn.start < segment.end) {
+        for turn in turns[first..]
+            .iter()
+            .take_while(|turn| turn.start < segment.end)
+        {
             let overlap = segment.end.min(turn.end) - segment.start.max(turn.start);
             if overlap <= 0.0 {
                 continue;
@@ -725,17 +1089,27 @@ fn attribute_speakers(segments: &mut [Segment], turns: &[SpeakerTurn], mode: Dia
     }
 }
 
-async fn local(
-    state: &AppState,
-    upload: Arc<Upload>,
-    stereo: bool,
-) -> Result<Transcript, String> {
+async fn local(state: &AppState, upload: Arc<Upload>, stereo: bool) -> Result<Transcript, String> {
     let asr = state.asr.clone();
     let engine = asr.engine().to_string();
-    let transcription =
-        tokio::task::spawn_blocking(move || asr.transcribe(upload.file.path(), stereo))
-            .await
-            .map_err(|e| e.to_string())??;
+    #[cfg(test)]
+    let mocked = state.test_transcriber.clone();
+    let permit = state
+        .native_asr_slots
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|e| e.to_string())?;
+    let transcription = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        #[cfg(test)]
+        if let Some(mock) = mocked {
+            return mock(upload.file.path());
+        }
+        asr.transcribe(upload.file.path(), stereo)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     Ok(Transcript {
         segments: transcription.segments,
         engine: engine.clone(),
@@ -766,86 +1140,92 @@ async fn cloud(
     let work_dir = dir.clone();
     let channels = if stereo { 2 } else { 1 };
     type Chunks = Vec<(PathBuf, f64)>;
+    let permit = state
+        .native_asr_slots
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|e| (e.to_string(), vec![]))?;
     let lists = tokio::task::spawn_blocking(move || {
-        (0..channels).map(|channel| -> Result<Chunks, String> {
-            let folder = work_dir.path().join(channel.to_string());
-            std::fs::create_dir(&folder).map_err(|e| e.to_string())?;
-            let manifest = folder.join("chunks.csv");
-            let mut cmd = Command::new(&ffmpeg);
-            cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i"])
-                .arg(upload.file.path())
-                .args(["-map", "0:a:0", "-vn"]);
-            if stereo {
-                cmd.args(["-af", &format!("pan=mono|c0=c{channel}")]);
-            }
-            cmd.args([
-                "-ac",
-                "1",
-                "-ar",
-                "16000",
-                "-c:a",
-                "libmp3lame",
-                "-b:a",
-                "48k",
-                "-f",
-                "segment",
-                "-segment_time",
-                "900",
-                "-segment_format",
-                "mp3",
-                "-segment_list",
-            ])
-            .arg(&manifest)
-            .args(["-segment_list_type", "csv", "-reset_timestamps", "1"])
-            .arg(folder.join("chunk-%03d.mp3"));
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(0x08000000);
-            }
-            run_ffmpeg(&mut cmd)?;
-            let content = std::fs::read_to_string(manifest).map_err(|e| e.to_string())?;
-            let mut chunks = Vec::new();
-            for line in content.lines() {
-                let mut fields = line.split(',');
-                let name = fields.next().unwrap_or("").trim_matches('"');
-                let offset = fields
-                    .next()
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(chunks.len() as f64 * 900.0);
-                if !name.is_empty() {
-                    chunks.push((folder.join(name), offset));
+        let _permit = permit;
+        (0..channels)
+            .map(|channel| -> Result<Chunks, String> {
+                let folder = work_dir.path().join(channel.to_string());
+                std::fs::create_dir(&folder).map_err(|e| e.to_string())?;
+                let manifest = folder.join("chunks.csv");
+                let mut cmd = Command::new(&ffmpeg);
+                cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i"])
+                    .arg(upload.file.path())
+                    .args(["-map", "0:a:0", "-vn"]);
+                if stereo {
+                    cmd.args(["-af", &format!("pan=mono|c0=c{channel}")]);
                 }
-            }
-            if chunks.is_empty() {
-                return Err("Не удалось извлечь аудиодорожку для облачной расшифровки.".into());
-            }
-            Ok(chunks)
-        }).collect::<Vec<_>>()
+                cmd.args([
+                    "-ac",
+                    "1",
+                    "-ar",
+                    "16000",
+                    "-c:a",
+                    "libmp3lame",
+                    "-b:a",
+                    "48k",
+                    "-f",
+                    "segment",
+                    "-segment_time",
+                    "900",
+                    "-segment_format",
+                    "mp3",
+                    "-segment_list",
+                ])
+                .arg(&manifest)
+                .args(["-segment_list_type", "csv", "-reset_timestamps", "1"])
+                .arg(folder.join("chunk-%03d.mp3"));
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    cmd.creation_flags(0x08000000);
+                }
+                run_ffmpeg(&mut cmd)?;
+                let content = std::fs::read_to_string(manifest).map_err(|e| e.to_string())?;
+                let mut chunks = Vec::new();
+                for line in content.lines() {
+                    let mut fields = line.split(',');
+                    let name = fields.next().unwrap_or("").trim_matches('"');
+                    let offset = fields
+                        .next()
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(chunks.len() as f64 * 900.0);
+                    if !name.is_empty() {
+                        chunks.push((folder.join(name), offset));
+                    }
+                }
+                if chunks.is_empty() {
+                    return Err("Не удалось извлечь аудиодорожку для облачной расшифровки.".into());
+                }
+                Ok(chunks)
+            })
+            .collect::<Vec<_>>()
     })
     .await
     .map_err(|error| (error.to_string(), vec![]))?;
-    let alternative = if model == settings::WHISPER_MODELS[0] {
-        settings::WHISPER_MODELS[1]
-    } else {
-        settings::WHISPER_MODELS[0]
-    };
-    let mut model_state = CloudModelState::new(model, alternative);
+    let requested_models = vec![model.to_owned()];
     let mut segments: Vec<(Segment, bool)> = Vec::new();
     let mut cost = 0.0;
     let mut channel_error = None;
     for (channel, list) in lists.into_iter().enumerate() {
         let result = async {
             for (path, offset) in list? {
-                let bytes = tokio::fs::read(path).await.map_err(|error| error.to_string())?;
-                let payload = cloud_with_fallback(
-                    &state.client, TRANSCRIPTIONS_URL, key, &bytes, &mut model_state,
-                ).await?;
+                let bytes = tokio::fs::read(path)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let payload =
+                    cloud_chunk(&state.client, TRANSCRIPTIONS_URL, key, model, &bytes).await?;
                 cost += payload["usage"]["cost"].as_f64().unwrap_or(0.0);
                 segments.extend(parse_segments(&payload, offset, stereo.then_some(channel)));
             }
             Ok::<_, String>(())
-        }.await;
+        }
+        .await;
         if let Err(error) = result {
             log::warn!("Cloud transcription channel {channel} was incomplete: {error}");
             channel_error = Some(error);
@@ -855,15 +1235,15 @@ async fn cloud(
     let partial = channel_error.is_some();
     if segments.is_empty() {
         if let Some(error) = channel_error {
-            return Err((error, model_state.models));
+            return Err((error, requested_models));
         }
     }
     Ok(Transcript {
         segments,
-        engine: model_state.active,
+        engine: model.to_owned(),
         used_mode: "cloud",
-        models: model_state.models,
-        fallback: model_state.fallback,
+        models: requested_models,
+        fallback: None,
         cost: Some(cost),
         device: None,
         partial,
@@ -917,43 +1297,6 @@ fn run_ffmpeg(command: &mut Command) -> Result<(), String> {
         Ok(())
     } else {
         Err(FAILURE.into())
-    }
-}
-
-struct CloudModelState<'a> {
-    active: String,
-    alternative: &'a str,
-    models: Vec<String>,
-    fallback: Option<String>,
-}
-
-impl<'a> CloudModelState<'a> {
-    fn new(model: &str, alternative: &'a str) -> Self {
-        Self {
-            active: model.to_owned(),
-            alternative,
-            models: vec![model.to_owned()],
-            fallback: None,
-        }
-    }
-}
-
-async fn cloud_with_fallback(
-    client: &reqwest::Client,
-    url: &str,
-    key: &str,
-    bytes: &[u8],
-    state: &mut CloudModelState<'_>,
-) -> Result<Value, String> {
-    match cloud_chunk(client, url, key, &state.active, bytes).await {
-        Ok(payload) => Ok(payload),
-        Err(reason) if state.active != state.alternative => {
-            state.fallback = Some(reason);
-            state.active = state.alternative.to_owned();
-            state.models.push(state.active.clone());
-            cloud_chunk(client, url, key, &state.active, bytes).await
-        }
-        Err(reason) => Err(reason),
     }
 }
 
@@ -1144,27 +1487,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn transcript_cleanup_accepts_calls_and_files_without_requiring_a_report() {
-        let configured = providers::ProviderSettings {
-            openrouter_api_key: "test-key".into(),
-            ..Default::default()
-        };
-        let mut fields = Fields::from([
-            ("transcribe_only".into(), "true".into()),
-            ("cleanup_transcript".into(), "true".into()),
-        ]);
-        assert_eq!(should_correct_audio(&fields, &configured).ok(), Some(true));
-        fields.insert("source_kind".into(), "call_recording".into());
-        assert_eq!(should_correct_audio(&fields, &configured).ok(), Some(true));
-        assert_eq!(should_correct_audio(&fields, &Default::default()).ok(), Some(false));
-        fields.insert("source_kind".into(), "dictation".into());
-        assert_eq!(should_correct_audio(&fields, &configured).ok(), Some(false));
-        fields.remove("source_kind");
-        fields.insert("cleanup_transcript".into(), "false".into());
-        assert_eq!(should_correct_audio(&fields, &configured).ok(), Some(false));
-    }
-
-    #[test]
     fn transcript_cleanup_rejects_changed_or_missing_line_numbers() {
         assert_eq!(
             parse_corrected_lines("[1] В общем, да.\n[2] …", 2).unwrap(),
@@ -1196,6 +1518,25 @@ mod tests {
             }, .. }),
         ));
     }
+    #[test]
+    fn stalled_job_releases_capacity_and_returns_a_terminal_error() {
+        tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap().block_on(async {
+            let jobs = AudioJobs::default();
+            let id = jobs.start().unwrap();
+            let other = jobs.start().unwrap();
+            assert!(jobs.start().is_err());
+            run_audio_job(&jobs, &id, std::future::pending(), Duration::from_millis(1)).await;
+            let next = jobs.start().unwrap();
+            assert_ne!(id, next);
+            jobs.finish(&id, Ok((StatusCode::OK, json!({"text":"late"}))));
+            assert_eq!(jobs.response(&id).unwrap().status(), StatusCode::GATEWAY_TIMEOUT);
+            assert_eq!(jobs.response(&other).unwrap().status(), StatusCode::ACCEPTED);
+            assert_eq!(jobs.response(&next).unwrap().status(), StatusCode::ACCEPTED);
+            jobs.finish(&next, Ok((StatusCode::OK, json!({"text":"fresh"}))));
+            assert_eq!(jobs.response(&next).unwrap().status(), StatusCode::OK);
+        });
+    }
+
     #[test]
     fn unread_results_do_not_block_new_audio_jobs() {
         let jobs = AudioJobs::default();
@@ -1320,14 +1661,14 @@ mod tests {
         assert_eq!(segments[1].speaker.as_deref(), Some("Собеседник 1"));
     }
     #[test]
-    fn real_multipart_switches_models_and_keeps_offsets() {
+    fn real_multipart_keeps_the_selected_model_and_offsets() {
         use std::io::{Read, Write};
         use std::net::TcpListener;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/transcriptions", listener.local_addr().unwrap());
         let server = std::thread::spawn(move || {
             let mut requests = Vec::new();
-            for i in 0..3 {
+            for i in 0..2 {
                 let (mut stream, _) = listener.accept().unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(5)))
@@ -1372,22 +1713,17 @@ mod tests {
             .unwrap();
         runtime.block_on(async {
             let client = reqwest::Client::new();
-            let mut model_state =
-                CloudModelState::new(settings::WHISPER_MODELS[0], settings::WHISPER_MODELS[1]);
-            let payload =
-                cloud_with_fallback(&client, &url, "test-key", b"audio bytes", &mut model_state)
-                    .await
-                    .unwrap();
+            let selected = settings::WHISPER_MODELS[0];
+            let failed = cloud_chunk(&client, &url, "test-key", selected, b"audio bytes").await;
+            assert!(failed.is_err(), "a rejected model request must surface the error");
+            // Simulate a later explicit retry: only the selected model receives either request.
+            let payload = cloud_chunk(&client, &url, "test-key", selected, b"audio bytes")
+                .await
+                .unwrap();
             let parsed = parse_segments(&payload, 900.0, Some(1));
             assert_eq!(parsed[0].0.start, 901.25);
             assert_eq!(parsed[0].0.end, 902.5);
             assert_eq!(parsed[0].0.channel, Some(1));
-            assert!(model_state.fallback.is_some());
-            assert_eq!(model_state.models, settings::WHISPER_MODELS);
-            cloud_with_fallback(&client, &url, "test-key", b"audio bytes", &mut model_state)
-                .await
-                .unwrap();
-            assert_eq!(model_state.models.len(), 2);
         });
         let requests = server.join().unwrap();
         assert!(requests
@@ -1396,8 +1732,7 @@ mod tests {
                 && request.contains("audio bytes")
                 && request.contains("timestamp_granularities[]")
                 && request.contains("verbose_json")));
-        assert!(requests[0].contains(settings::WHISPER_MODELS[0]));
-        assert!(requests[1].contains(settings::WHISPER_MODELS[1]));
-        assert!(requests[2].contains(settings::WHISPER_MODELS[1]));
+        assert_eq!(requests.len(), 2);
+        assert!(requests.iter().all(|request| request.contains(settings::WHISPER_MODELS[0])));
     }
 }

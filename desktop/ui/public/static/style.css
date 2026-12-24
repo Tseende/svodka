@@ -305,6 +305,7 @@ select:focus-visible,input:focus-visible,.custom-select-trigger:focus-visible,.c
 .custom-select-option:disabled{opacity:.55;cursor:default}
 .custom-select-option[hidden]{display:none}
 /* ── buttons ────────────────────────────────────────────────────────────── */
+.cleanup-notice{margin:0 0 10px;color:var(--muted);font-size:13px;line-height:1.45}
 .action-area{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
 .action-row{display:flex;flex-wrap:wrap;gap:10px}
 .action-row>.btn{flex:none;max-width:100%}
@@ -1089,4 +1090,3 @@ select:focus-visible,input:focus-visible,.custom-select-trigger:focus-visible,.c
   .glossary-entry{grid-template-columns:minmax(0,1fr);gap:8px}
   .glossary-entry>button{justify-self:start;margin-top:0}
 }
-

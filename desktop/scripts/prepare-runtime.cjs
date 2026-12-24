@@ -39,7 +39,7 @@ const licenses = path.join(target, 'licenses');
 const ffmpegName = platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
 const ffmpegSources = [
     ['https://ffmpeg.org/releases/', 'ffmpeg-9.1.tar.xz', '1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433'],
-    ['https://deb.debian.org/debian/pool/main/l/lame/', 'lame_4.0.orig.tar.gz', '3df5124d5ad3a98312ffd7ba6a9b36230e4f8a3e66d3ce0f425e336c32d216eb'],
+    ['https://downloads.sourceforge.net/project/lame/lame/4.0/', 'lame-4.0.tar.gz', '3df5124d5ad3a98312ffd7ba6a9b36230e4f8a3e66d3ce0f425e336c32d216eb'],
 ];
 
 async function download(url, destination, expected) {

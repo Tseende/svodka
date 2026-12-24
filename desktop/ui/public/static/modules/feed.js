@@ -73,6 +73,7 @@ function feedNode(tag, className, text) {
 function feedReveal(node) {
     if (!feedEl) return;
     requestAnimationFrame(() => {
+        if (!node.isConnected || !node.getClientRects().length) return;
         const end = feedEl.scrollHeight - feedEl.clientHeight;
         const top = Math.max(0, node.offsetTop - 12);
         feedEl.scrollTo({ top: Math.min(end, top), behavior: 'smooth' });
@@ -90,7 +91,38 @@ function feedAppend(node, { reveal = true } = {}) {
     return node;
 }
 
+const resultTabs = document.querySelector('.result-tabs');
+const resultTab = view => resultTabs.querySelector(`[data-view="${view}"]`);
+
+function selectResultView(view) {
+    if (resultTabs.hidden || resultTab(view).hidden) return;
+    feedEl.dataset.view = view;
+    for (const button of resultTabs.children) {
+        button.setAttribute('aria-pressed', String(button.dataset.view === view));
+    }
+    if (view === 'transcript' && !feedVariantEls.transcription?.isConnected) feedShowTranscription();
+    feedEl.scrollTop = view === 'chat' ? feedEl.scrollHeight : 0;
+}
+
+resultTabs.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (button) selectResultView(button.dataset.view);
+});
+
+function selectStandaloneTranscriptView() {
+    resultTabs.hidden = false;
+    resultTab('transcript').hidden = false;
+    resultTab('report').hidden = true;
+    resultTab('chat').hidden = true;
+    selectResultView('transcript');
+}
+
 function feedReset() {
+    meetingPlayer.reset();
+    resultTabs.hidden = true;
+    delete feedEl.dataset.view;
+    // Draft clearing belongs to workspace transitions (feedStart, clearAll,
+    // a different meeting), not a rerender of the same saved result.
     if (feedEl) feedEl.textContent = '';
     feedChipsEl = null;
     clearInterval(feedProgressRun?.timer);
@@ -396,7 +428,7 @@ function feedShowChips({ reveal = true } = {}) {
     if (feedChipsEl) feedChipsEl.remove();
     const wrap = feedNode('div', 'feed-chips');
     const kinds = ['summary', 'deep_dive'];
-    if (feedHasTranscription) kinds.push('transcription');
+
     if (feedStats?.available || (feedStats === null && feedSubtitleTiming === 'exact')) kinds.push('stats');
     kinds.forEach((kind) => {
         const chip = feedNode('button', 'feed-chip');
@@ -452,8 +484,22 @@ function renderTranscription(body, text) {
 function transcriptionTurn(timestamp, speaker, speech) {
     const turn = feedNode('li', 'transcription-turn');
     const heading = feedNode('div', 'transcription-turn-heading');
-    heading.appendChild(feedNode('span', 'transcription-time', timestamp));
-    if (speaker) heading.appendChild(feedNode('strong', 'transcription-speaker', speaker));
+    const time = feedNode(meetingPlayer.available ? 'button' : 'span', 'transcription-time', timestamp);
+    if (meetingPlayer.available) {
+        time.type = 'button';
+        time.title = 'Воспроизвести с этой реплики';
+        time.onclick = () => meetingPlayer.seek(timestamp);
+    }
+    heading.appendChild(time);
+    turn.dataset.timestamp = timestamp;
+    if (speaker) {
+        const number = speaker.match(/\d+$/)?.[0];
+        const badge = feedNode('span', 'speaker-badge', number || speaker[0]);
+        badge.setAttribute('aria-hidden', 'true');
+        turn.dataset.tone = number ? String((Number(number) + (speaker.startsWith('Собеседник') ? 0 : 3)) % 4)
+            : speaker === 'Микрофон' ? '0' : speaker === 'Системный звук' ? '1' : 'neutral';
+        heading.append(badge, feedNode('strong', 'transcription-speaker', speaker));
+    }
     turn.append(heading, feedNode('p', 'transcription-speech', speech));
     return turn;
 }
@@ -522,13 +568,14 @@ function feedShowTranscription(label = 'Расшифровка') {
         note: feedSubtitleTiming === 'approximate' ? 'Таймкоды приблизительные' : '',
         save: format => window.__openSpeekInvoke('export_transcription', { source, format }),
     };
-    const message = feedBot({
+    const message = feedAppend(buildFeedBot({
         label,
         model: feedTranscriptionMeta,
         node: wrap,
         copyText: currentTranscription,
         download,
-    });
+    }), { reveal: false });
+    message.classList.add('transcript-message');
     feedVariantEls.transcription = message;
     feedMarkChip('transcription', false);
     requestAnimationFrame(() => {
@@ -553,6 +600,7 @@ function appendConversationStats(stats) {
         label: FEED_VARIANTS.stats.label,
         node: buildStatsNode(stats),
     });
+    feedVariantEls.stats.classList.add('transcript-stats-message');
 }
 
 async function feedShowStats() {
@@ -623,19 +671,19 @@ function buildStatsNode(stats) {
     return wrap;
 }
 
-async function feedOpenVariant(kind) {
+async function feedOpenVariant(kind, { force = false } = {}) {
+    if (kind === 'transcription') {
+        selectResultView('transcript');
+        return;
+    }
     const meta = FEED_VARIANTS[kind];
     const existing = feedVariantEls[kind];
-    if (existing && existing.isConnected) {
+    if (!force && existing && existing.isConnected) {
         feedFlash(existing);
         return;
     }
     if (feedVariantPending.has(kind)) return;
     feedUser(meta.label);
-    if (kind === 'transcription') {
-        feedShowTranscription();
-        return;
-    }
     if (kind === 'stats') {
         await feedShowStats();
         return;
@@ -651,16 +699,14 @@ async function feedOpenVariant(kind) {
     feedMarkChip(kind, true);
     const wait = feedThinking(kind === 'summary' ? 'Готовлю сводку…' : 'Готовлю глубокий разбор…');
     try {
-        const url = `${API_BASE_URL}/api/analyses/${analysisId}/variants`;
-        const options = { method: 'POST', body: new FormData(), signal: requestTimeoutSignal(480_000) };
-        options.body.append('variant_type', kind);
-        const response = await fetch(url, options);
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+        const stillCurrent = () => chips === feedChipsEl && analysisId === currentAnalysisId;
+        const data = await requestReportVariant(analysisId, kind, { force, stillCurrent });
+        if (!data) return;
         const content = data.variant?.content;
         if (!content) throw new Error('модель вернула пустой результат');
         if (chips !== feedChipsEl || analysisId !== currentAnalysisId) return;
         wait.remove();
+        if (force) existing?.remove();
         feedVariantEls[kind] = feedBot({
             label: meta.label,
             model: shortModelName(data.variant?.model_used),
@@ -683,8 +729,40 @@ async function feedOpenVariant(kind) {
     }
 }
 
+// An unconfirmed request can only read the local cache. A miss does not
+// authorize the provider; the user must confirm the currently displayed route.
+async function requestReportVariant(analysisId, kind, { force = false, stillCurrent = () => true } = {}) {
+    const url = `${API_BASE_URL}/api/analyses/${encodeURIComponent(analysisId)}/variants`;
+    const request = async ({ route, cacheOnly }) => {
+        const body = new FormData();
+        body.set('variant_type', kind);
+        if (force) body.set('force', 'true');
+        if (cacheOnly) body.set('cache_only', 'true');
+        if (route) body.set('confirmed_text_route', JSON.stringify(route));
+        const response = await fetch(url, { method: 'POST', body, signal: requestTimeoutSignal(480_000) });
+        return { response, data: await response.json().catch(() => ({})) };
+    };
+    if (!force) {
+        const { response, data } = await request({ cacheOnly: true });
+        if (!stillCurrent()) return null;
+        if (response.ok && data.cached === true) return data;
+        if (response.status !== 409 || data.code !== 'text_route_confirmation_required') {
+            throw new Error(data.detail || 'Не удалось прочитать сохранённый результат.');
+        }
+    }
+    const route = await confirmTextDestination(
+        kind === 'summary' ? 'Отправить содержимое встречи для создания сводки?' : 'Отправить содержимое встречи для глубокого разбора?',
+        { stillCurrent },
+    );
+    if (!stillCurrent()) return null;
+    const { response, data } = await request({ route });
+    if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+    return data;
+}
+
 // ── Сценарии ─────────────────────────────────────────────────────────────────
 function feedStart(text, sub) {
+    clearChatDraft();
     historyDetailToken += 1;
     currentAnalysis = null;
     currentTranscription = null;
@@ -724,6 +802,10 @@ function feedShowReport({ analysis, transcription, metadata, fresh, sourceLabel,
         copyText: analysis,
         reportTitle: () => currentAnalysisTitle || currentAnalysisFilename || 'Отчёт',
     }, { fullWidth: true, animate: fresh });
+    resultTabs.hidden = false;
+    resultTab('report').hidden = false;
+    resultTab('transcript').hidden = !feedHasTranscription;
+    selectResultView('report');
     feedShowChips({ reveal: false });
     updateChatVisibility();
     return report;

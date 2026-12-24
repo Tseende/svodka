@@ -2,7 +2,7 @@ mod secrets;
 
 use super::{ApiError, ApiResult};
 use crate::providers::{
-    effective_model, ProviderSettings, DEEPSEEK_MODELS, DEFAULT_MODEL, SUPPORTED_MODELS,
+    resolve_route, valid_upstream, ProviderSettings, DEEPSEEK_MODELS, DEFAULT_MODEL, SUPPORTED_MODELS,
 };
 use axum::http::StatusCode;
 use secrets::{NativeStore, SecretStore, NAMES};
@@ -18,9 +18,18 @@ const REASONING: &[&str] = &["auto", "off", "low", "high"];
 
 pub(super) struct Settings {
     path: PathBuf,
-    values: Mutex<BTreeMap<String, String>>,
+    state: Mutex<SettingsState>,
     secrets: Box<dyn SecretStore>,
     secure: bool,
+}
+
+struct SettingsState {
+    values: BTreeMap<String, String>,
+    // Consent is valid only for this process and this in-memory account configuration.
+    // Keychain and the settings file cannot be updated in one atomic transaction.
+    route_revision: uuid::Uuid,
+    #[cfg(test)]
+    test_provider_endpoint: Option<String>,
 }
 
 #[derive(Clone)]
@@ -32,12 +41,29 @@ pub(super) struct Config {
     github_token: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct CloudAudioRoute {
+    pub provider: String,
+    pub model: String,
+    pub endpoint: String,
+    pub revision: String,
+}
+
 impl Config {
+    pub(super) fn cloud_audio_route(&self) -> Option<CloudAudioRoute> {
+        (!self.provider.openrouter_api_key.trim().is_empty()).then(|| CloudAudioRoute {
+            provider: "openrouter".into(),
+            model: self.transcription_model.clone(),
+            endpoint: "https://openrouter.ai/api/v1/audio/transcriptions".into(),
+            revision: self.provider.route_revision.clone(),
+        })
+    }
+
     fn available_models(&self) -> &'static [&'static str] {
-        if self.provider.deepseek_api_key.is_empty() {
-            SUPPORTED_MODELS
-        } else {
+        if self.provider.text_provider == "deepseek" {
             DEEPSEEK_MODELS
+        } else {
+            SUPPORTED_MODELS
         }
     }
 
@@ -45,10 +71,10 @@ impl Config {
         let model = requested
             .filter(|value| !value.is_empty())
             .unwrap_or(&self.analysis_model);
-        if !SUPPORTED_MODELS.contains(&model) {
+        if !SUPPORTED_MODELS.contains(&model) && !DEEPSEEK_MODELS.contains(&model) {
             return Err(ApiError::bad_request("Unsupported analysis model"));
         }
-        Ok(effective_model(&self.provider, model).into())
+        Ok(model.into())
     }
 }
 
@@ -130,18 +156,25 @@ impl Settings {
             "ANALYSIS_REASONING",
         ] {
             if let Ok(value) = std::env::var(key) {
-                values.insert(key.into(), value);
+                // An inherited default must not override a route saved by the user.
+                values.entry(key.into()).or_insert(value);
             }
         }
         Ok(Self {
             path,
-            values: Mutex::new(values),
+            state: Mutex::new(SettingsState {
+                values,
+                route_revision: uuid::Uuid::new_v4(),
+                #[cfg(test)]
+                test_provider_endpoint: None,
+            }),
             secrets,
             secure,
         })
     }
 
-    fn config_from(values: &BTreeMap<String, String>) -> Config {
+    fn config_from(state: &SettingsState) -> Config {
+        let values = &state.values;
         let value = |key| values.get(key).cloned().unwrap_or_default();
         let choice = |name, allowed: &[&str], default: &str| {
             let item = value(name);
@@ -152,22 +185,41 @@ impl Settings {
                 default.to_owned()
             }
         };
+        // Keep a saved model even if it is retired. Never silently pick DEFAULT_MODEL in its place.
+        let saved_model = |name| values.get(name).cloned().unwrap_or_else(|| DEFAULT_MODEL.into());
         Config {
             provider: ProviderSettings {
+                text_provider: value("TEXT_PROVIDER"),
+                openrouter_upstream: value("OPENROUTER_UPSTREAM"),
+                cleanup_model: saved_model("ANALYSIS_MODEL"),
+                route_revision: state.route_revision.to_string(),
+                #[cfg(test)]
+                test_provider_endpoint: state.test_provider_endpoint.clone(),
                 openrouter_api_key: value("OPENROUTER_API_KEY"),
                 deepseek_api_key: value("DEEPSEEK_API_KEY"),
                 analysis_reasoning: choice("ANALYSIS_REASONING", REASONING, "high"),
             },
-            analysis_model: choice("ANALYSIS_MODEL", SUPPORTED_MODELS, DEFAULT_MODEL),
-            chat_model: choice("CHAT_MODEL", SUPPORTED_MODELS, DEFAULT_MODEL),
+            analysis_model: saved_model("ANALYSIS_MODEL"),
+            chat_model: saved_model("CHAT_MODEL"),
             transcription_model: choice("TRANSCRIPTION_MODEL", &WHISPER_MODELS, WHISPER_MODELS[0]),
             github_token: value("GITHUB_TOKEN"),
         }
     }
 
     pub(super) fn config(&self) -> ApiResult<Config> {
-        let values = self.values.lock().map_err(ApiError::internal)?;
-        Ok(Self::config_from(&values))
+        let state = self.state.lock().map_err(ApiError::internal)?;
+        Ok(Self::config_from(&state))
+    }
+
+    #[cfg(test)]
+    #[allow(dead_code)] // Integration tests can configure their own independent HTTP fake.
+    pub(super) fn set_test_endpoint(&self, url: String) {
+        let parsed = reqwest::Url::parse(&url).expect("valid fake provider URL");
+        assert!(
+            parsed.scheme() == "http" && parsed.host_str() == Some("127.0.0.1") && parsed.port().is_some(),
+            "a fake provider URL must use a loopback listener"
+        );
+        self.state.lock().unwrap().test_provider_endpoint = Some(url);
     }
 
     pub(super) fn snapshot(&self) -> ApiResult<Value> {
@@ -179,9 +231,14 @@ impl Settings {
                 "openrouter_configured": !openrouter.is_empty(), "openrouter_key_masked": mask(openrouter),
                 "deepseek_configured": !deepseek.is_empty(), "deepseek_key_masked": mask(deepseek),
                 "settings_file": self.path, "data_dir": self.path.parent(),
-                "analysis_model": config.model(None)?, "chat_model": config.model(Some(&config.chat_model))?,
+                "text_provider": config.provider.text_provider, "openrouter_upstream": config.provider.openrouter_upstream,
+                "analysis_model": config.analysis_model, "chat_model": config.chat_model,
+                "analysis_route": resolve_route(&config.provider, &config.analysis_model).ok(),
+                "chat_route": resolve_route(&config.provider, &config.chat_model).ok(),
+                "models_by_provider": {"deepseek": DEEPSEEK_MODELS, "openrouter": SUPPORTED_MODELS},
                 "analysis_models": config.available_models(),
                 "transcription_model": config.transcription_model, "transcription_models": WHISPER_MODELS,
+                "cloud_audio_route": config.cloud_audio_route(),
                 "analysis_reasoning": config.provider.analysis_reasoning, "reasoning_levels": REASONING,
                 "app_version": env!("CARGO_PKG_VERSION"), "github_token_configured": !config.github_token.is_empty(),
                 "github_token_masked": mask(&config.github_token),
@@ -202,7 +259,7 @@ impl Settings {
     }
 
     pub(super) fn update(&self, payload: &Value) -> ApiResult<Value> {
-        let mut values = self.values.lock().map_err(ApiError::internal)?;
+        let mut state = self.state.lock().map_err(ApiError::internal)?;
         let mut updates = BTreeMap::new();
         for (field, name) in [
             ("openrouter_api_key", "OPENROUTER_API_KEY"),
@@ -233,12 +290,19 @@ impl Settings {
         if payload.get("disconnect_openrouter").and_then(Value::as_bool) == Some(true) {
             updates.insert("OPENROUTER_API_KEY", String::new());
         }
-        let current = Self::config_from(&values);
-        let text_models = match updates.get("DEEPSEEK_API_KEY") {
-            Some(key) if !key.is_empty() => DEEPSEEK_MODELS,
-            Some(_) => SUPPORTED_MODELS,
-            None => current.available_models(),
-        };
+        let current = Self::config_from(&state);
+        for (field, name) in [("text_provider", "TEXT_PROVIDER"), ("openrouter_upstream", "OPENROUTER_UPSTREAM")] {
+            if let Some(raw) = payload.get(field) {
+                let v = raw.as_str().ok_or_else(|| invalid("Неверный формат маршрута"))?.trim();
+                if (field == "text_provider" && !matches!(v, "" | "deepseek" | "openrouter"))
+                    || (field == "openrouter_upstream" && !v.is_empty() && !valid_upstream(v)) {
+                    return Err(invalid("Укажите один поддерживаемый маршрут."));
+                }
+                updates.insert(name, v.to_owned());
+            }
+        }
+        let target = updates.get("TEXT_PROVIDER").unwrap_or(&current.provider.text_provider).clone();
+        let text_models = if target == "deepseek" { DEEPSEEK_MODELS } else { SUPPORTED_MODELS };
         for (field, name, allowed) in [
             ("analysis_model", "ANALYSIS_MODEL", text_models),
             ("chat_model", "CHAT_MODEL", text_models),
@@ -262,10 +326,26 @@ impl Settings {
             }
             updates.insert(name, choice.into());
         }
+        if updates.contains_key("TEXT_PROVIDER") && !target.is_empty() {
+            if target == "openrouter" && !valid_upstream(updates.get("OPENROUTER_UPSTREAM").unwrap_or(&current.provider.openrouter_upstream)) {
+                return Err(invalid("Укажите одного исполнителя OpenRouter."));
+            }
+            if [updates.get("ANALYSIS_MODEL").unwrap_or(&current.analysis_model),
+                updates.get("CHAT_MODEL").unwrap_or(&current.chat_model)].iter().any(|m| !text_models.contains(&m.as_str())) {
+                return Err(invalid("Укажите модели отчёта и чата для выбранного подключения."));
+            }
+        }
         if updates.is_empty() {
             return Err(invalid("Nothing to save"));
         }
-        let mut next = values.clone();
+        // A newly configured account is a different destination, even if its model/URL match.
+        // Share the revision across text and audio so a saved Whisper consent cannot survive
+        // change of the OpenRouter account even if text is sent directly to DeepSeek.
+        let route_changed = [
+            "TEXT_PROVIDER", "ANALYSIS_MODEL", "CHAT_MODEL", "TRANSCRIPTION_MODEL",
+            "OPENROUTER_UPSTREAM", "DEEPSEEK_API_KEY", "OPENROUTER_API_KEY",
+        ].iter().any(|k| updates.get(k).is_some_and(|v| state.values.get(*k) != Some(v)));
+        let mut next = state.values.clone();
         let mut source = if self.path.exists() {
             std::fs::read_to_string(&self.path).map_err(ApiError::internal)?
         } else {
@@ -329,8 +409,11 @@ impl Settings {
             self.restore_secrets(&previous);
             return Err(error);
         }
-        *values = next;
-        drop(values);
+        state.values = next;
+        if route_changed {
+            state.route_revision = uuid::Uuid::new_v4();
+        }
+        drop(state);
         self.snapshot()
     }
 }
@@ -458,6 +541,104 @@ mod secret_tests {
         assert!(!std::fs::read_to_string(dir.path().join(".env"))
             .unwrap()
             .contains("OPENSPEEK_DISABLED_DEEPSEEK_API_KEY"));
+    }
+
+    #[test]
+    fn legacy_keys_never_choose_a_route_and_rekey_cannot_silently_change_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Mock::default());
+        let open = || Settings::open_with_store(dir.path(), Box::new(store.clone()), true).unwrap();
+        std::fs::write(dir.path().join(".env"), "OPENROUTER_API_KEY=mock-router\nDEEPSEEK_API_KEY=mock-direct\nANALYSIS_MODEL=qwen/qwen3.7-plus\nEXTRA=unchanged\n").unwrap();
+        let settings = open();
+        let snapshot = settings.snapshot().unwrap();
+        assert_eq!(snapshot["settings"]["analysis_model"], "qwen/qwen3.7-plus");
+        assert!(snapshot["settings"]["analysis_route"].is_null());
+        for body in [json!({"text_provider":"deepseek"}),json!({"text_provider":"openrouter"}),
+            json!({"text_provider":"openrouter", "openrouter_upstream":"upstream,second"})] {
+            assert!(settings.update(&body).is_err());
+        }
+        let selected = settings.update(&json!({"text_provider":"openrouter","openrouter_upstream":"together/turbo"})).unwrap();
+        let route = selected["settings"]["analysis_route"].clone();
+        assert_eq!(route["model"],"qwen/qwen3.7-plus");
+        assert_eq!(route["upstream"],"together/turbo");
+        assert!(!route["revision"].as_str().unwrap().is_empty());
+        assert_eq!(settings.snapshot().unwrap()["settings"]["analysis_route"],route);
+        let unrelated = settings.update(&json!({"deepseek_api_key":"another-direct"})).unwrap();
+        assert_eq!(unrelated["settings"]["analysis_route"]["provider"],route["provider"]);
+        assert_eq!(unrelated["settings"]["analysis_route"]["model"],route["model"]);
+        assert_ne!(unrelated["settings"]["analysis_route"]["revision"],route["revision"]);
+        let rekey = settings.update(&json!({"openrouter_api_key":"another-router"})).unwrap();
+        assert_ne!(rekey["settings"]["analysis_route"]["revision"],route["revision"]);
+        let removed = settings.update(&json!({"disconnect_openrouter":true})).unwrap();
+        assert_eq!(removed["settings"]["text_provider"],"openrouter");
+        assert_eq!(removed["settings"]["deepseek_configured"],true);
+        assert!(removed["settings"]["analysis_route"].is_null());
+        let direct = settings.update(&json!({"text_provider":"deepseek","analysis_model":"deepseek-flash","chat_model":"deepseek-v4-pro"})).unwrap();
+        assert_eq!(direct["settings"]["analysis_route"]["model"],"deepseek-flash");
+        assert!(direct["settings"]["analysis_route"]["upstream"].is_null());
+        let file = std::fs::read_to_string(dir.path().join(".env")).unwrap();
+        assert!(file.contains("EXTRA=unchanged") && !file.contains("another-direct"));
+    }
+
+    #[test]
+    fn reopening_settings_invalidates_consent_even_if_only_the_keychain_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Mock::default());
+        let open = || Settings::open_with_store(dir.path(), Box::new(store.clone()), true).unwrap();
+        let path = dir.path().join(".env");
+        let file = "TEXT_PROVIDER=openrouter\nOPENROUTER_UPSTREAM=together/turbo\nANALYSIS_MODEL=qwen/qwen3.7-plus\nCHAT_MODEL=qwen/qwen3.7-plus\nTEXT_ROUTE_REVISION=old-disk-nonce\n";
+        std::fs::write(&path, file).unwrap();
+        store.set("OPENROUTER_API_KEY", "old-account").unwrap();
+        let first = open();
+        let route = |s: &Settings| s.snapshot().unwrap()["settings"]["analysis_route"].clone();
+        let old_route = route(&first);
+        assert_eq!(route(&first), old_route);
+        assert_ne!(old_route["revision"], "old-disk-nonce");
+
+        // Simulate interruption after the Keychain write and before the disk settings update.
+        store.set("OPENROUTER_API_KEY", "new-account").unwrap();
+        let second = open();
+        assert_eq!(second.config().unwrap().provider.openrouter_api_key, "new-account");
+        let new_route = route(&second);
+        assert_eq!(route(&second), new_route);
+        for key in ["provider", "model", "endpoint", "upstream"] {
+            assert_eq!(old_route[key], new_route[key]);
+        }
+        assert_ne!(old_route["revision"], new_route["revision"]);
+        // This is the same equality check used to bind a confirmation to the active route.
+        assert_ne!(
+            serde_json::from_value::<crate::providers::TextRoute>(old_route).unwrap(),
+            serde_json::from_value::<crate::providers::TextRoute>(new_route).unwrap()
+        );
+        assert_eq!(std::fs::read_to_string(path).unwrap(), file);
+    }
+
+    #[test]
+    fn cloud_audio_consent_binds_model_and_key_even_with_deepseek_selected_for_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Mock::default());
+        let settings = Settings::open_with_store(dir.path(), Box::new(store), true).unwrap();
+        let base = settings.update(&json!({
+            "text_provider":"deepseek", "analysis_model":"deepseek-flash", "chat_model":"deepseek-v4-pro",
+            "deepseek_api_key":"direct-account", "openrouter_api_key":"first-audio-account",
+            "transcription_model":WHISPER_MODELS[0],
+        })).unwrap();
+        let audio = |snapshot: &Value| serde_json::from_value::<CloudAudioRoute>(snapshot["settings"]["cloud_audio_route"].clone()).unwrap();
+        let original = audio(&base);
+        assert_eq!(settings.config().unwrap().cloud_audio_route(), Some(original.clone()));
+        let same = settings.update(&json!({"transcription_model": WHISPER_MODELS[0]})).unwrap();
+        assert_eq!(audio(&same), original);
+        let model_changed = settings.update(&json!({"transcription_model": WHISPER_MODELS[1]})).unwrap();
+        let model_changed = audio(&model_changed);
+        assert_eq!(model_changed.model, WHISPER_MODELS[1]);
+        assert_ne!(model_changed.revision, original.revision);
+        let key_changed = settings.update(&json!({"openrouter_api_key":"second-audio-account"})).unwrap();
+        let key_changed = audio(&key_changed);
+        assert_eq!(key_changed.model, model_changed.model);
+        assert_ne!(key_changed.revision, model_changed.revision);
+        let removed = settings.update(&json!({"disconnect_openrouter": true})).unwrap();
+        assert!(removed["settings"]["cloud_audio_route"].is_null());
+        assert_eq!(removed["settings"]["text_provider"], "deepseek");
     }
 
     #[test]

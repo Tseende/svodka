@@ -28,6 +28,9 @@
         <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7l16 0" /><path d="M10 11l0 6" /><path d="M14 11l0 6" /><path d="M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12" /><path d="M9 7v-3a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v3" /></symbol>
         <symbol id="i-volume" viewBox="0 0 24 24"><path d="M15 8a5 5 0 0 1 0 8" /><path d="M17.7 5a9 9 0 0 1 0 14" /><path d="M6 15h-2a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1h2l3.5 -4.5a.8 .8 0 0 1 1.5 .5v14a.8 .8 0 0 1 -1.5 .5l-3.5 -4.5" /></symbol>
         <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6l-12 12" /><path d="M6 6l12 12" /></symbol>
+        <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14A9 9 0 0 1 10 3a9 9 0 1 0 10 11Z"/></symbol>
+        <symbol id="i-sort" viewBox="0 0 24 24"><path d="M3 6h18M6 12h12M9 18h6"/></symbol>
+        <symbol id="i-chat" viewBox="0 0 24 24"><path d="M5 4h14q2 0 2 2v10q0 2-2 2H9l-5 3V6q0-2 1-2Z"/></symbol>
     </svg>
 
     <!-- app-shell -->
@@ -38,13 +41,23 @@
         <nav class="nav-rail" id="navRail" aria-label="Рабочая область">
             <div class="sidebar-header" id="historyCommandMount"></div>
             <div class="sidebar-top">
-                <button type="button" class="nav-item new-transcript" id="newTranscript" title="Новый транскрипт" aria-label="Новый транскрипт"><svg class="icon" aria-hidden="true"><use href="#i-new-transcript"></use></svg><span class="sidebar-label">Новый транскрипт</span></button>
+                <button type="button" class="nav-item new-transcript" id="newTranscript" title="Новая встреча" aria-label="Новая встреча"><svg class="icon" aria-hidden="true"><use href="#i-new-transcript"></use></svg><span class="sidebar-label">Новая встреча</span></button>
+                <button type="button" class="nav-item" id="importMeeting" title="Импорт файла" aria-label="Импорт файла"><svg class="icon" aria-hidden="true"><use href="#i-file-upload"></use></svg><span class="sidebar-label">Импорт файла</span></button>
             </div>
             <section id="recentTranscripts" class="recent-transcripts" aria-labelledby="recentTitle">
                 <div class="recent-heading">
                     <h2 id="recentTitle">Недавние</h2>
                 </div>
                 <div class="recent-scroll">
+                    <section id="recoveryShelf" aria-labelledby="recoveryTitle" hidden>
+                        <div class="recovery-heading">
+                            <h3 id="recoveryTitle">Незавершённые записи</h3>
+                            <button type="button" class="icon-button" id="refreshDrafts" title="Обновить список" aria-label="Обновить список записей"><svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg></button>
+                        </div>
+                        <div id="recoveryDrafts"></div>
+                        <p id="recoveryStatus" role="status" class="history-empty" hidden></p>
+                        <button type="button" class="btn btn-quiet btn-small" id="clearDrafts" hidden>Удалить черновики…</button>
+                    </section>
                     <div class="history-hits" id="historyHits" hidden></div>
                     <div class="history-list" id="historyList"></div>
                     <button type="button" class="nav-item history-more" id="historyMoreBtn" hidden>Показать ещё</button>
@@ -53,6 +66,7 @@
             <div class="sidebar-footer">
                 <div class="sidebar-footer-actions">
                     <button type="button" class="nav-item" id="openSettings" title="Настройки" aria-label="Настройки"><svg class="icon" aria-hidden="true"><use href="#i-gear"></use></svg><span class="sidebar-label">Настройки</span></button>
+                    <button type="button" class="icon-button" id="toggleTheme" title="Сменить тему" aria-label="Сменить тему"><svg class="icon" aria-hidden="true"><use href="#i-moon"></use></svg></button>
                     <button type="button" class="icon-button update-toggle" id="updateToggle" aria-label="Установить обновление svodka" hidden>
                         <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>
                         <span class="update-spinner" aria-hidden="true"></span>
@@ -75,7 +89,7 @@
         <div class="workspace">
             <section class="composer-column" id="sourcePanel" aria-labelledby="sourceHeading">
                 <header class="source-heading">
-                    <h2 id="sourceHeading">Новый транскрипт</h2>
+                    <h2 id="sourceHeading">Новая встреча</h2>
                     <div class="segmented-control" id="inputTabs" role="tablist" aria-label="Источник ввода">
                         <span class="segmented-pill" aria-hidden="true"></span>
                         <button type="button" class="segmented-button" role="tab" aria-selected="true" aria-controls="recordPanel" data-mode="record" id="modeRecord"><svg class="icon" aria-hidden="true"><use href="#i-microphone"></use></svg><span>Звонки</span></button>
@@ -89,6 +103,7 @@
                         <div class="mode-panel" id="recordPanel" role="tabpanel" aria-labelledby="modeRecord" data-panel="record">
                             <div class="recording-controls">
                                 <div class="call-capture-panel" id="callCapturePanel" data-mode="ready">
+                                    <canvas class="voice-ribbon" aria-hidden="true"></canvas>
                                     <div class="call-voice-control">
                                         <span class="call-voice-ring" aria-hidden="true"></span>
                                         <button type="button" class="call-voice-button" id="callRecordBtn" data-face="mic" aria-label="Начать запись звонка" title="Начать запись звонка">
@@ -99,12 +114,12 @@
                                             <svg class="icon" data-icon="retry" aria-hidden="true"><use href="#i-refresh"></use></svg>
                                         </button>
                                     </div>
-                                    <span id="callCaptureTimer" role="timer" aria-label="Длительность записи">00:00</span>
+                                    <span id="callCaptureTimer" role="timer" aria-label="Длительность записи">00:00:00</span>
                                     <div class="call-waveform" aria-hidden="true">
                                         <div class="call-waveform-bars"></div>
                                         <div class="call-waveform-bars call-waveform-played"></div>
                                     </div>
-                                    <span id="callCaptureCaption" role="status">Начать запись звонка</span>
+                                    <span id="callCaptureCaption" role="status">Готово к записи</span>
                                     <button type="button" id="callPauseBtn" class="btn btn-quiet btn-small" hidden><svg class="icon" aria-hidden="true"><use href="#i-player-pause"></use></svg><span>Пауза записи</span></button>
                                 </div>
                                 <div class="recording-devices">
@@ -141,6 +156,7 @@
                     </div>
 
                     <section class="action-area" id="analysisActions" aria-label="Запуск анализа" hidden>
+                        <p id="cleanupNotice" class="cleanup-notice" role="status" hidden>Включена облачная правка. Текст отправится ИИ-провайдеру даже при выборе «Только расшифровать».</p>
                         <div class="action-row"><button type="button" id="analyzeBtn" class="btn btn-primary" disabled><svg class="icon" aria-hidden="true"><use href="#i-sparkles"></use></svg>Анализировать</button><button type="button" id="transcribeOnlyBtn" class="btn btn-quiet" hidden disabled>Только расшифровать</button><button type="button" id="clearBtn" class="btn btn-quiet">Очистить</button></div>
                     </section>
                 </div>
@@ -169,9 +185,23 @@
                 <section class="workspace-card chat-card" id="resultsSection" style="display: none;">
                     <div class="result-heading"><div><div class="result-title-row"><h2 id="resultTitle">Идёт анализ…</h2><button type="button" class="icon-button icon-button-small is-hidden" id="renameResultBtn" title="Переименовать" aria-label="Переименовать анализ"><svg class="icon" aria-hidden="true"><use href="#i-pencil"></use></svg></button></div><div class="result-model-meta" id="analysisMeta"></div></div></div>
                     <div class="analysis-warnings" id="analysisWarnings" style="display: none;" role="status"></div>
+                    <div class="meeting-player" data-mode="idle" hidden>
+                        <canvas class="voice-ribbon" aria-hidden="true"></canvas>
+                        <audio preload="metadata"></audio>
+                        <button class="icon-button" type="button" aria-label="Прослушать запись"><svg class="icon" aria-hidden="true"><use href="#i-player-play"></use></svg></button>
+                        <span class="player-position">00:00</span>
+                        <input type="range" min="0" max="1" value="0" step="0.1" aria-label="Позиция в записи">
+                        <span class="player-duration"></span>
+                    </div>
+                    <div class="result-tabs" role="group" aria-label="Разделы встречи" hidden>
+                        <button type="button" data-view="transcript"><svg class="icon" aria-hidden="true"><use href="#i-text"></use></svg>Расшифровка</button>
+                        <button type="button" data-view="report"><svg class="icon" aria-hidden="true"><use href="#i-sparkles"></use></svg>Итоги</button>
+                        <button type="button" data-view="chat"><svg class="icon" aria-hidden="true"><use href="#i-chat"></use></svg>Чат</button>
+                    </div>
                     <div class="feed" id="resultFeed" role="log" aria-live="polite" aria-label="Ход анализа и ответы"></div>
                     <div class="feed-input" hidden>
-                        <textarea id="chatInput" rows="1" placeholder="Задайте вопрос по отчёту…" aria-label="Вопрос по отчёту" disabled></textarea>
+                        <svg class="icon" aria-hidden="true"><use href="#i-sparkles"></use></svg>
+                        <textarea id="chatInput" rows="1" placeholder="Спросить о встрече…" aria-label="Вопрос по отчёту" disabled></textarea>
                         <button id="chatSendBtn" class="feed-send" type="button" aria-label="Отправить" title="Отправить (Enter)" disabled><svg class="icon" aria-hidden="true"><use href="#i-arrow-up"></use></svg></button>
                     </div>
                 </section>

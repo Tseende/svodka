@@ -28,7 +28,12 @@ type Fields = HashMap<String, String>;
 #[derive(Clone, Debug)]
 struct ApiError(StatusCode, String);
 
+const CONFIRM_ROUTE:&str="Подключение не подтверждено или изменилось. Проверьте получателя и подтвердите отправку ещё раз.";
 impl ApiError {
+    fn route_confirmation() -> Self {
+        Self(StatusCode::CONFLICT, CONFIRM_ROUTE.into())
+    }
+
     fn internal(error: impl std::fmt::Display) -> Self {
         log::error!("Backend operation failed: {error}");
         Self(
@@ -56,9 +61,20 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.0, Json(json!({"detail": self.1}))).into_response()
+        let body = if self.0 == StatusCode::CONFLICT && self.1 == CONFIRM_ROUTE {
+            json!({"code":"text_route_confirmation_required","detail":self.1})
+        } else {
+            json!({"detail":self.1})
+        };
+        (self.0, Json(body)).into_response()
     }
 }
+
+#[cfg(test)]
+type TestTranscriber =
+    dyn Fn(&Path) -> Result<crate::asr::Transcription, String> + Send + Sync;
+#[cfg(test)]
+type TestReport = dyn Fn(&str, &providers::TextRoute) -> Result<String, String> + Send + Sync;
 
 #[derive(Clone)]
 struct AppState {
@@ -70,6 +86,14 @@ struct AppState {
     preparing: Arc<AtomicBool>,
     preparing_diarization: Arc<AtomicBool>,
     audio_jobs: Arc<media::AudioJobs>,
+    native_asr_slots: Arc<tokio::sync::Semaphore>,
+    #[cfg(test)]
+    test_audio_timeout: Option<std::time::Duration>,
+    #[cfg(test)]
+    test_transcriber: Option<Arc<TestTranscriber>>,
+    #[cfg(test)]
+    test_report: Option<Arc<TestReport>>,
+    native_speaker_slots: Arc<tokio::sync::Semaphore>,
     ffmpeg: PathBuf,
     client: reqwest::Client,
     token: Arc<str>,
@@ -98,6 +122,7 @@ pub(crate) fn router(
     audio: crate::audio::AudioState,
 ) -> Result<Router, String> {
     let mut state = app_state(data, ffmpeg, ort_path, nemo_speech, token)?;
+    audio.set_draft_store(state.store.clone())?;
     state.audio = audio;
     Ok(app_router(state))
 }
@@ -112,6 +137,10 @@ fn app_state(
     std::fs::create_dir_all(data).map_err(|e| e.to_string())?;
     let store = Store::new(data.join("analysis_history.db"));
     store.init().map_err(|e| e.to_string())?;
+    store
+        .recover_recording_drafts()
+        .map_err(|e| e.to_string())?;
+    store.recover_reports().map_err(|e| e.to_string())?;
     Ok(AppState {
         store: Arc::new(store),
         settings: Arc::new(settings::Settings::open(data).map_err(|e| e.1)?),
@@ -125,8 +154,17 @@ fn app_state(
         preparing: Arc::new(AtomicBool::new(false)),
         preparing_diarization: Arc::new(AtomicBool::new(false)),
         audio_jobs: Arc::default(),
+        #[cfg(test)]
+        test_audio_timeout: None,
+        #[cfg(test)]
+        test_transcriber: None,
+        #[cfg(test)]
+        test_report: None,
+        native_asr_slots: Arc::new(tokio::sync::Semaphore::new(1)),
+        native_speaker_slots: Arc::new(tokio::sync::Semaphore::new(1)),
         ffmpeg,
         client: reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(std::time::Duration::from_secs(10))
             .timeout(std::time::Duration::from_secs(150))
             .build()
@@ -155,6 +193,8 @@ fn app_router(state: AppState) -> Router {
         .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]);
     Router::new()
         .route("/api/health", get(health))
+        .route("/api/recording-drafts",get(list_drafts).delete(clear_drafts))
+        .route("/api/recording-drafts/{id}",axum::routing::delete(delete_draft))
         .route("/api/recording/{id}", get(recording))
         .route("/api/recording/{id}/jobs", post(media::start_recording_job).layer(DefaultBodyLimit::max(MAX_FIELD)))
         .route("/api/types", get(report_types))
@@ -180,6 +220,39 @@ fn app_router(state: AppState) -> Router {
         .with_state(state)
 }
 
+async fn list_drafts(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"recovery_failed":state.audio.recovery_failed(),"drafts":state.database(|db|db.list_recording_drafts()).await?}),
+    ))
+}
+async fn delete_draft(
+    State(state): State<AppState>,
+    RoutePath(id): RoutePath<String>,
+) -> ApiResult<StatusCode> {
+    match state
+        .database(move |db| db.delete_recording_draft(&id))
+        .await?
+    {
+        None => {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Расшифровка ещё выполняется.".into(),
+            ))
+        }
+        Some(false) => return Err(ApiError::not_found("Черновик не найден.")),
+        Some(true) => (),
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+async fn clear_drafts(State(state): State<AppState>) -> ApiResult<StatusCode> {
+    if !state.database(|db| db.clear_recording_drafts()).await? {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Дождитесь завершения активной расшифровки.".into(),
+        ));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
 async fn recording_file(state: &AppState, id: String) -> ApiResult<Arc<NamedTempFile>> {
     let audio = state.audio.clone();
     tokio::task::spawn_blocking(move || crate::audio::finished_recording(&audio, &id))
@@ -189,16 +262,34 @@ async fn recording_file(state: &AppState, id: String) -> ApiResult<Arc<NamedTemp
         .ok_or_else(|| ApiError::not_found("Запись недоступна на диске."))
 }
 
-async fn recording(State(state): State<AppState>, RoutePath(id): RoutePath<String>) -> ApiResult<Response> {
-    let recording = recording_file(&state, id).await?;
-    let file = tokio::fs::File::from_std(recording.reopen().map_err(ApiError::internal)?);
+async fn recording(
+    State(state): State<AppState>,
+    RoutePath(id): RoutePath<String>,
+) -> ApiResult<Response> {
+    let owned = id.clone();
+    let file = if let Some(path) = state
+        .database(move |db| db.draft_audio_path(&owned))
+        .await?
+    {
+        tokio::fs::File::open(path)
+            .await
+            .map_err(|_| ApiError::not_found("Запись недоступна на диске."))?
+    } else {
+        let recording = recording_file(&state, id).await?;
+        tokio::fs::File::from_std(recording.reopen().map_err(ApiError::internal)?)
+    };
     let length = file.metadata().await.map_err(ApiError::internal)?.len();
-    let body = axum::body::Body::from_stream(tokio_util::io::ReaderStream::with_capacity(file, 64 * 1024));
-    Ok(([
-        (header::CONTENT_TYPE, HeaderValue::from_static("audio/wav")),
-        (header::CONTENT_LENGTH, HeaderValue::from(length)),
-        (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
-    ], body).into_response())
+    let body =
+        axum::body::Body::from_stream(tokio_util::io::ReaderStream::with_capacity(file, 64 * 1024));
+    Ok((
+        [
+            (header::CONTENT_TYPE, HeaderValue::from_static("audio/wav")),
+            (header::CONTENT_LENGTH, HeaderValue::from(length)),
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+        ],
+        body,
+    )
+        .into_response())
 }
 
 async fn authenticate(State(state): State<AppState>, request: Request, next: Next) -> Response {
@@ -307,7 +398,19 @@ async fn diarization_status(State(state): State<AppState>) -> Json<Value> {
 
 struct Upload {
     name: String,
-    file: Arc<NamedTempFile>,
+    file: InputAudio,
+}
+enum InputAudio {
+    Temporary(Arc<NamedTempFile>),
+    Draft(PathBuf),
+}
+impl InputAudio {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Temporary(t) => t.path(),
+            Self::Draft(p) => p,
+        }
+    }
 }
 
 async fn read_form(form: Multipart, file_limit: usize) -> ApiResult<(Fields, Option<Upload>)> {
@@ -343,7 +446,10 @@ async fn read_form_with_limit(
                 writer.write_all(&chunk).await.map_err(ApiError::internal)?;
             }
             writer.flush().await.map_err(ApiError::internal)?;
-            upload = Some(Upload { name, file: Arc::new(file) });
+            upload = Some(Upload {
+                name,
+                file: InputAudio::Temporary(Arc::new(file)),
+            });
         } else {
             let mut data = Vec::new();
             while let Some(chunk) = field.chunk().await.map_err(form_error)? {
@@ -389,6 +495,21 @@ fn flag(fields: &Fields, key: &str) -> ApiResult<bool> {
     }
 }
 
+fn require_text_route(
+    config: &settings::Config,
+    model: &str,
+    confirmed: Option<&Value>,
+) -> ApiResult<providers::TextRoute> {
+    if confirmed.is_none() {
+        return Err(ApiError::route_confirmation());
+    }
+    let route = providers::resolve_route(&config.provider, model).map_err(ApiError::bad_request)?;
+    if confirmed != Some(&json!(&route)) {
+        return Err(ApiError::route_confirmation());
+    }
+    Ok(route)
+}
+
 struct ReportRequest {
     number_transcript_lines: bool,
     analysis_type: String,
@@ -408,7 +529,9 @@ impl ReportRequest {
         let template = match analysis_type.as_str() {
             "Arbitrary" | "OneOnOne" => {
                 let id = if analysis_type == "Arbitrary" { -2 } else { -1 };
-                state.database(move |db| db.get_template(id)).await?
+                state
+                    .database(move |db| db.get_template(id))
+                    .await?
                     .ok_or_else(|| ApiError::not_found("Шаблон отчёта удалён."))?
             }
             name if name.starts_with("Custom-") => {
@@ -431,6 +554,10 @@ impl ReportRequest {
         .find(|mode| allowed.contains(mode))
         .filter(|mode| *mode != "Standard")
         .unwrap_or("Medium");
+        let model = config.model(fields.get("analysis_model").map(String::as_str))?;
+        if model != config.analysis_model {
+            return Err(ApiError::route_confirmation());
+        }
         Ok(Self {
             number_transcript_lines: template["id"]
                 .as_i64()
@@ -439,7 +566,7 @@ impl ReportRequest {
             length: length.into(),
             label: template["name"].as_str().map(str::to_owned),
             prompt: template["prompt"].as_str().map(str::to_owned),
-            model: config.model(fields.get("analysis_model").map(String::as_str))?,
+            model,
         })
     }
 
@@ -472,8 +599,34 @@ impl ReportRequest {
         .map_err(ApiError::unavailable)
     }
 
+    async fn execute_saved(
+        &self,
+        _state: &AppState,
+        config: &settings::Config,
+        text: &str,
+    ) -> ApiResult<providers::AnalysisExecution> {
+        #[cfg(test)]
+        if let Some(mock) = &_state.test_report {
+            let route = providers::resolve_route(&config.provider, &self.model)
+                .map_err(ApiError::bad_request)?;
+            let content = mock(text, &route).map_err(ApiError::unavailable)?;
+            return Ok(providers::AnalysisExecution {
+                route,
+                requested_model: self.model.clone(),
+                used_model: self.model.clone(),
+                report_word_count: content.split_whitespace().count(),
+                content,
+                fallback_reason: None,
+                report_was_compressed: false,
+                report_was_truncated: false,
+                warnings: vec![],
+            });
+        }
+        self.execute(config, text).await
+    }
     fn metadata(&self, execution: &providers::AnalysisExecution) -> Value {
         json!({
+            "text_route":execution.route,
             "analysis_type": self.analysis_type,
             "analysis_type_label": self.label,
             "length": self.length,
@@ -505,6 +658,10 @@ async fn analyze_text(State(state): State<AppState>, form: Multipart) -> ApiResu
     }
     let config = state.settings.config()?;
     let request = ReportRequest::from_fields(&state, &fields, &config).await?;
+    let confirmed = fields
+        .get("confirmed_text_route")
+        .and_then(|r| serde_json::from_str(r).ok());
+    require_text_route(&config, &request.model, confirmed.as_ref())?;
     let result = request.execute(&config, text).await?;
     Ok(Json(json!({
         "status":"success","analysis":result.content,"source_text":text,

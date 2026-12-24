@@ -25,6 +25,14 @@ Local transcription and speaker diarization automatically try the platform accel
 
 On macOS, grant Microphone to record speech, Screen Recording to capture system audio and Accessibility to paste dictation into other apps.
 
+## Recover an interrupted meeting
+
+Svodka writes microphone and system audio to separate local PCM files in the app data folder under `recordings`. During a meeting it requests a disk sync every two seconds. A sudden shutdown can still lose buffered audio. Dictation does not use this recovery journal.
+
+On the next launch, Svodka assembles interrupted recordings into stereo WAV files and marks them as partial under **Незавершённые записи**. Recovery runs locally. Use the download icon to keep an independent WAV before processing. A complete transcription releases the managed audio after the transcript is saved. Partial transcriptions keep the audio for another attempt. Deleting a draft can also delete its linked history, as described in the confirmation dialog.
+
+If assembly fails, free up disk space and restart Svodka. Leave the recording files and history database together. One hour of stereo audio uses about 660 MiB, with up to twice that space needed while creating the WAV.
+
 ## Verify and package
 
 ```sh

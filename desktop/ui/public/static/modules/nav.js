@@ -13,7 +13,7 @@ function initNavigation() {
     const controls = [...rail.querySelectorAll('.sidebar-top button, .sidebar-footer-actions button')]
         .map(button => ({ button, icon: button.querySelector('svg') }));
     const labels = [
-        document.querySelector('#newTranscript .sidebar-label'),
+        ...rail.querySelectorAll('.sidebar-top .sidebar-label'),
         recent,
         document.querySelector('#openSettings .sidebar-label'),
     ].map(element => ({

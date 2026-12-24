@@ -1,4 +1,6 @@
+mod journal;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use journal::Journal;
 use serde::Serialize;
 use std::{
     io::{Read, Seek, SeekFrom, Write},
@@ -17,19 +19,22 @@ pub struct AudioState(Arc<SharedState>);
 struct SharedState {
     inner: Mutex<Inner>,
     dictation_enabled: AtomicBool,
+    recovery_failed: AtomicBool,
+    draft_store: Mutex<Option<Arc<crate::store::Store>>>,
 }
 #[derive(Default)]
 struct Inner {
     active: Option<Session>,
     finalizing: bool,
     installing_update: bool,
-    last_call: Option<FinishedRecording>,
     last_dictation: Option<FinishedRecording>,
 }
 type FinishedRecording = (uuid::Uuid, Arc<tempfile::NamedTempFile>);
 
 struct Session {
     meeting: bool,
+    journal: Option<Arc<Journal>>,
+    call_preferences: CallPreferences,
     stop: mpsc::Sender<()>,
     thread: thread::JoinHandle<Result<Recorded, String>>,
     clock: SharedCaptureClock,
@@ -93,10 +98,63 @@ impl CaptureClock {
         }
     }
 }
+const DEFAULT_CALL_PARTICIPANTS: u16 = 2;
+const MIXED_LAYOUT: &str = "mixed";
+const SEPARATE_LAYOUT: &str = "rm_left_employee_right";
+
+#[derive(Clone, Copy)]
+struct CallPreferences {
+    participant_count: u16,
+    layout: Option<&'static str>,
+}
+
+impl CallPreferences {
+    fn new(participant_count: Option<i64>, layout: Option<&str>) -> Self {
+        Self {
+            participant_count: participant_count
+                .filter(|n| (1..=100).contains(n))
+                .map_or(DEFAULT_CALL_PARTICIPANTS, |n| n as u16),
+            layout: match layout {
+                Some(MIXED_LAYOUT) => Some(MIXED_LAYOUT),
+                Some(SEPARATE_LAYOUT) => Some(SEPARATE_LAYOUT),
+                _ => None,
+            },
+        }
+    }
+
+    fn capture_context(self, channels: u16, system_audio_present: bool) -> CaptureContext {
+        let speaker_layout = if channels < 2 {
+            MIXED_LAYOUT
+        } else {
+            self.layout
+                .unwrap_or(if system_audio_present || self.participant_count >= 3 {
+                    SEPARATE_LAYOUT
+                } else {
+                    MIXED_LAYOUT
+                })
+        };
+        CaptureContext {
+            channels,
+            system_audio_present,
+            participant_count: self.participant_count,
+            speaker_layout,
+        }
+    }
+}
+
+pub(crate) struct CaptureContext {
+    pub(crate) channels: u16,
+    pub(crate) system_audio_present: bool,
+    pub(crate) participant_count: u16,
+    pub(crate) speaker_layout: &'static str,
+}
+
 struct Recorded {
     file: tempfile::NamedTempFile,
     duration_ms: u64,
     partial: bool,
+    channels: u16,
+    system_audio_present: bool,
 }
 #[derive(Serialize)]
 pub struct Devices {
@@ -119,8 +177,34 @@ pub struct RecordingResult {
     recording_id: String,
     duration_ms: u64,
     partial: bool,
+    capture_channels: u16,
+    system_audio_present: bool,
 }
 
+impl AudioState {
+    /// Installed when the authenticated local backend is initialized.
+    pub(crate) fn set_draft_store(&self, store: Arc<crate::store::Store>) -> Result<(), String> {
+        let mut current = self.0.draft_store.lock().map_err(|e| e.to_string())?;
+        if current.is_none() {
+            self.0
+                .recovery_failed
+                .store(journal::restore(&store)? > 0, Ordering::Release);
+        }
+        *current = Some(store);
+        Ok(())
+    }
+    pub(crate) fn recovery_failed(&self) -> bool {
+        self.0.recovery_failed.load(Ordering::Acquire)
+    }
+    fn draft_store(&self) -> Result<Option<Arc<crate::store::Store>>, String> {
+        Ok(self
+            .0
+            .draft_store
+            .lock()
+            .map_err(|e| e.to_string())?
+            .clone())
+    }
+}
 pub fn is_recording(state: &AudioState) -> bool {
     // A busy lock covers recording startup and other audio operations. Fail closed without blocking the UI event loop.
     state
@@ -148,7 +232,11 @@ pub fn configure_dictation(
     let _guard = if !enabled && dictation_enabled(state) {
         let message = || "Завершите диктовку, прежде чем её отключить.".to_owned();
         let inner = state.0.inner.try_lock().map_err(|_| message())?;
-        if inner.active.as_ref().is_some_and(|session| !session.meeting) {
+        if inner
+            .active
+            .as_ref()
+            .is_some_and(|session| !session.meeting)
+        {
             return Err(message());
         }
         Some(inner)
@@ -197,16 +285,22 @@ pub async fn start_recording(
     state: tauri::State<'_, AudioState>,
     mode: String,
     device: Option<String>,
+    participant_count: Option<i64>,
+    speaker_layout: Option<String>,
 ) -> Result<RecordingStarted, String> {
     let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || start_recording_blocking(&state, mode, device))
-        .await
-        .map_err(|e| e.to_string())?
+    let preferences = CallPreferences::new(participant_count, speaker_layout.as_deref());
+    tauri::async_runtime::spawn_blocking(move || {
+        start_recording_blocking(&state, mode, device, preferences)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 fn start_recording_blocking(
     state: &AudioState,
     mode: String,
     device: Option<String>,
+    call_preferences: CallPreferences,
 ) -> Result<RecordingStarted, String> {
     if mode != "dictation" && mode != "meeting" {
         return Err("Unknown recording mode".into());
@@ -224,11 +318,23 @@ fn start_recording_blocking(
     let meeting = mode == "meeting";
     let (stop_tx, stop_rx) = mpsc::channel();
     let (ready_tx, ready_rx) = mpsc::sync_channel(1);
-    let handle = thread::spawn(move || capture(meeting, device, stop_rx, ready_tx));
+    let capture_files = if meeting {
+        let store = state
+            .draft_store()?
+            .ok_or("Хранилище записей недоступно.")?;
+        let journal = Arc::new(Journal::begin(&store, call_preferences)?);
+        Some((journal, store))
+    } else {
+        None
+    };
+    let journal = capture_files.as_ref().map(|(journal, _)| journal.clone());
+    let handle = thread::spawn(move || capture(capture_files, device, stop_rx, ready_tx));
     match ready_rx.recv_timeout(Duration::from_secs(30)) {
         Ok(Ok((system_capture, clock))) => {
             inner.active = Some(Session {
                 meeting,
+                journal,
+                call_preferences,
                 stop: stop_tx,
                 thread: handle,
                 clock,
@@ -295,21 +401,58 @@ fn stop_recording_blocking(state: &AudioState) -> Result<RecordingResult, String
         session
     };
     let _ = session.stop.send(());
-    let recorded = session.thread.join();
-    let mut inner = state.0.inner.lock().map_err(|e| e.to_string())?;
-    inner.finalizing = false;
-    let recorded = recorded.map_err(|_| "Recording thread failed".to_string())??;
-    let id = uuid::Uuid::new_v4();
-    let slot = if session.meeting {
-        &mut inner.last_call
+    let captured = session.thread.join();
+    // Do not block status polling on a potentially large disk copy.
+    // Keep the finalizing flag set until the durable recording is committed.
+    let result = captured
+        .map_err(|_| "Recording thread failed".to_owned())
+        .and_then(|r| r)
+        .map_err(|error| session.journal.as_ref().map_or(error, |j| j.failure()))
+        .and_then(|recorded| {
+            finish_capture(
+                state,
+                session
+                    .journal
+                    .as_deref()
+                    .map(|j| (j, session.call_preferences)),
+                recorded,
+            )
+        });
+    state.0.inner.lock().map_err(|e| e.to_string())?.finalizing = false;
+    result
+}
+fn finish_capture(
+    state: &AudioState,
+    capture: Option<(&Journal, CallPreferences)>,
+    recorded: Recorded,
+) -> Result<RecordingResult, String> {
+    let id = capture.map_or_else(uuid::Uuid::new_v4, |(j, _)| j.id);
+    if let Some((journal, preferences)) = capture {
+        let context = preferences.capture_context(recorded.channels, recorded.system_audio_present);
+        let store = state.draft_store()?.ok_or_else(|| journal.failure())?;
+        journal
+            .publish(
+                &store,
+                recorded.file,
+                recorded.duration_ms,
+                recorded.partial,
+                &context,
+            )
+            .map_err(|_| journal.failure())?;
     } else {
-        &mut inner.last_dictation
-    };
-    *slot = Some((id, Arc::new(recorded.file)));
+        state
+            .0
+            .inner
+            .lock()
+            .map_err(|e| e.to_string())?
+            .last_dictation = Some((id, Arc::new(recorded.file)));
+    }
     Ok(RecordingResult {
         recording_id: id.to_string(),
         duration_ms: recorded.duration_ms,
         partial: recorded.partial,
+        capture_channels: recorded.channels,
+        system_audio_present: recorded.system_audio_present,
     })
 }
 pub fn finished_recording(
@@ -318,9 +461,8 @@ pub fn finished_recording(
 ) -> Result<Option<Arc<tempfile::NamedTempFile>>, String> {
     let inner = state.0.inner.lock().map_err(|error| error.to_string())?;
     Ok(inner
-        .last_call
+        .last_dictation
         .iter()
-        .chain(inner.last_dictation.iter())
         .find(|(current, _)| uuid::Uuid::parse_str(id) == Ok(*current))
         .map(|(_, file)| file.clone()))
 }
@@ -329,11 +471,24 @@ pub fn archive_recording(
     id: &str,
     directory: &std::path::Path,
 ) -> Result<PathBuf, String> {
-    let source = finished_recording(state, id)?.ok_or("No completed recording")?;
+    let mut source = if let Some(path) = state
+        .draft_store()?
+        .map(|s| s.draft_audio_path(id))
+        .transpose()
+        .map_err(|e| e.to_string())?
+        .flatten()
+    {
+        std::fs::File::open(path).map_err(|e| e.to_string())?
+    } else {
+        finished_recording(state, id)?
+            .ok_or("No completed recording")?
+            .reopen()
+            .map_err(|e| e.to_string())?
+    };
     let target = directory.join(format!("openspeek-{}.wav", uuid::Uuid::new_v4()));
-    let copy = || -> std::io::Result<()> {
+    let mut copy = || -> std::io::Result<()> {
         let mut staging = tempfile::NamedTempFile::new_in(directory)?;
-        std::io::copy(&mut source.reopen()?, staging.as_file_mut())?;
+        std::io::copy(&mut source, staging.as_file_mut())?;
         staging.as_file().sync_all()?;
         staging.persist_noclobber(&target)?;
         Ok(())
@@ -347,14 +502,14 @@ pub fn discard_recording(
     recording_id: String,
 ) -> Result<(), String> {
     let mut inner = state.0.inner.lock().map_err(|e| e.to_string())?;
-    let inner = &mut *inner;
-    for slot in [&mut inner.last_call, &mut inner.last_dictation] {
-        if slot
-            .as_ref()
-            .is_some_and(|(id, _)| uuid::Uuid::parse_str(&recording_id) == Ok(*id))
-        {
-            *slot = None;
-        }
+    // Existing UI also releases audio after processing. Only explicit authenticated
+    // draft deletion is allowed to destroy a durable call or its partial transcript.
+    if inner
+        .last_dictation
+        .as_ref()
+        .is_some_and(|(id, _)| uuid::Uuid::parse_str(&recording_id) == Ok(*id))
+    {
+        inner.last_dictation = None;
     }
     Ok(())
 }
@@ -376,7 +531,7 @@ impl Drop for AudioState {
 
 struct TrackFile {
     file: std::fs::File,
-    path: PathBuf,
+    temporary_path: Option<PathBuf>,
     error: Option<String>,
     next_frame: Option<u64>,
     clock_origin: Option<(f64, u64)>,
@@ -384,13 +539,18 @@ struct TrackFile {
 }
 impl Drop for TrackFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        if let Some(path) = &self.temporary_path {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 type Track = Arc<Mutex<TrackFile>>;
 fn new_track() -> Result<Track, String> {
     let id = uuid::Uuid::new_v4();
     let path = std::env::temp_dir().join(format!("openspeek-track-{id}.pcm"));
+    open_track(path, true)
+}
+fn open_track(path: PathBuf, temporary: bool) -> Result<Track, String> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true).write(true).create_new(true);
     #[cfg(unix)]
@@ -401,7 +561,7 @@ fn new_track() -> Result<Track, String> {
     let file = options.open(&path).map_err(|e| e.to_string())?;
     Ok(Arc::new(Mutex::new(TrackFile {
         file,
-        path,
+        temporary_path: temporary.then_some(path),
         error: None,
         next_frame: None,
         clock_origin: None,
@@ -679,20 +839,45 @@ fn input_stream(
     stream.play().map_err(|e| e.to_string())?;
     Ok((stream, rate))
 }
+type CaptureFiles = Option<(Arc<Journal>, Arc<crate::store::Store>)>;
 fn capture(
-    meeting: bool,
+    files: CaptureFiles,
     device_name: Option<String>,
     stop: mpsc::Receiver<()>,
     ready: mpsc::SyncSender<Result<CaptureReady, String>>,
 ) -> Result<Recorded, String> {
-    let result = capture_inner(meeting, device_name, stop, &ready);
+    let result = capture_inner(files, device_name, stop, &ready);
     if let Err(ref e) = result {
         let _ = ready.try_send(Err(e.clone()));
     }
     result
 }
+// Sync cloned handles away from real-time callbacks and writer locks.
+fn sync_until_stopped(tracks: [&Track; 2], stop: mpsc::Receiver<()>) -> Result<(), String> {
+    let clone_file = |track: &Track| {
+        track
+            .lock()
+            .map_err(|e| e.to_string())?
+            .file
+            .try_clone()
+            .map_err(|e| e.to_string())
+    };
+    let handles = [clone_file(tracks[0])?, clone_file(tracks[1])?];
+    while matches!(
+        stop.recv_timeout(Duration::from_secs(2)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ) {
+        for (file, track) in handles.iter().zip(tracks) {
+            if let Err(e) = file.sync_data() {
+                track.lock().map_err(|e| e.to_string())?.error = Some(e.to_string());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn capture_inner(
-    meeting: bool,
+    files: CaptureFiles,
     device_name: Option<String>,
     stop: mpsc::Receiver<()>,
     ready: &mpsc::SyncSender<Result<CaptureReady, String>>,
@@ -708,10 +893,13 @@ fn capture_inner(
             .default_input_device()
             .ok_or("No microphone available")?,
     };
+    let meeting = files.is_some();
+    let (microphone, system) = match &files {
+        Some((journal, store)) => journal.tracks(store)?,
+        None => (new_track()?, new_track()?),
+    };
     let start = Instant::now();
     let clock = Arc::new(Mutex::new(CaptureClock::new(start)));
-    let microphone = new_track()?;
-    let system = new_track()?;
     let (mic_input, mic_writer) =
         track_writer(microphone.clone(), meeting.then(|| (clock.clone(), 0)));
     let (system_input, system_writer) =
@@ -742,7 +930,11 @@ fn capture_inner(
     ready
         .send(Ok((system_stream.is_some(), clock.clone())))
         .map_err(|e| e.to_string())?;
-    let _ = stop.recv();
+    if meeting {
+        sync_until_stopped([&microphone, &system], stop)?;
+    } else {
+        let _ = stop.recv();
+    }
     let duration = {
         let mut clock = clock.lock().map_err(|e| e.to_string())?;
         let now = Instant::now();
@@ -774,10 +966,6 @@ fn capture_inner(
     let frames = elapsed_frames
         .max(mic.file.metadata().map_err(|e| e.to_string())?.len() / 2)
         .max(sys.file.metadata().map_err(|e| e.to_string())?.len() / 2);
-    let channels = if meeting { 2 } else { 1 };
-    if frames > u64::from(u32::MAX - 36) / (2 * u64::from(channels)) {
-        return Err("Recording exceeds the WAV size limit".into());
-    }
     let capture_error = mic.error.as_ref().or(sys.error.as_ref());
     let partial = capture_error.is_some()
         || mic_incomplete
@@ -792,17 +980,41 @@ fn capture_inner(
         }
         log::warn!("Keeping partial audio recording: {error}");
     }
-    mic.file
-        .seek(SeekFrom::Start(0))
-        .map_err(|e| e.to_string())?;
-    sys.file
-        .seek(SeekFrom::Start(0))
-        .map_err(|e| e.to_string())?;
-    let file = tempfile::Builder::new()
-        .prefix("openspeek-")
-        .suffix(".wav")
-        .tempfile()
-        .map_err(|error| error.to_string())?;
+    if meeting {
+        mic.file.sync_all().map_err(|e| e.to_string())?;
+        sys.file.sync_all().map_err(|e| e.to_string())?;
+    }
+    assemble_wav(
+        &mut mic.file,
+        &mut sys.file,
+        frames,
+        partial,
+        files.as_ref().map(|(j, _)| j.as_ref()),
+    )
+}
+
+fn assemble_wav(
+    mic: &mut std::fs::File,
+    sys: &mut std::fs::File,
+    frames: u64,
+    partial: bool,
+    journal: Option<&Journal>,
+) -> Result<Recorded, String> {
+    let meeting = journal.is_some();
+    let channels = if meeting { 2 } else { 1 };
+    if frames > u64::from(u32::MAX - 36) / (2 * u64::from(channels)) {
+        return Err("Recording exceeds the WAV size limit".into());
+    }
+    mic.rewind().map_err(|e| e.to_string())?;
+    sys.rewind().map_err(|e| e.to_string())?;
+    let file = match journal {
+        Some(j) => j.staging()?,
+        None => tempfile::Builder::new()
+            .prefix("openspeek-")
+            .suffix(".wav")
+            .tempfile()
+            .map_err(|e| e.to_string())?,
+    };
     let mut writer = hound::WavWriter::new(
         std::io::BufWriter::new(file.as_file()),
         hound::WavSpec {
@@ -816,19 +1028,22 @@ fn capture_inner(
     let mut mb = [0u8; 8192];
     let mut sb = [0u8; 8192];
     let mut remaining = frames as usize;
+    let mut system_signal = SystemSignal::default();
     while remaining > 0 {
         let count = remaining.min(mb.len() / 2);
         mb.fill(0);
         sb.fill(0);
-        read_track(&mut mic.file, &mut mb[..count * 2])?;
+        read_track(mic, &mut mb[..count * 2])?;
         if meeting {
-            read_track(&mut sys.file, &mut sb[..count * 2])?;
+            read_track(sys, &mut sb[..count * 2])?;
         }
         let mut samples = writer.get_i16_writer((count * usize::from(channels)) as u32);
         for i in 0..count {
             samples.write_sample(i16::from_le_bytes([mb[i * 2], mb[i * 2 + 1]]));
             if meeting {
-                samples.write_sample(i16::from_le_bytes([sb[i * 2], sb[i * 2 + 1]]));
+                let sample = i16::from_le_bytes([sb[i * 2], sb[i * 2 + 1]]);
+                system_signal.push(sample);
+                samples.write_sample(sample);
             }
         }
         samples.flush().map_err(|e| e.to_string())?;
@@ -839,7 +1054,49 @@ fn capture_inner(
         file,
         duration_ms: frames * 1000 / 48000,
         partial,
+        channels,
+        system_audio_present: system_signal.has_signal(),
     })
+}
+
+/// Same 100 ms RMS rule used by call review, calculated while assembling WAV
+/// so a durable stop does not depend on the webview reading the file afterwards.
+#[derive(Default)]
+struct SystemSignal {
+    square_sum: u64,
+    frames: u32,
+    windows: u32,
+    active: u32,
+}
+
+impl SystemSignal {
+    fn push(&mut self, sample: i16) {
+        if self.active >= 2 {
+            return;
+        }
+        let sample = i64::from(sample);
+        self.square_sum += (sample * sample) as u64;
+        self.frames += 1;
+        if self.frames == 4_800 {
+            self.finish_window();
+        }
+    }
+    fn finish_window(&mut self) {
+        if self.frames == 0 {
+            return;
+        }
+        // Equivalent to sqrt(mean(sample^2)) / 32768 >= 0.003.
+        if self.square_sum as f64 >= f64::from(self.frames) * (32768.0_f64 * 0.003).powi(2) {
+            self.active += 1;
+        }
+        self.windows += 1;
+        self.square_sum = 0;
+        self.frames = 0;
+    }
+    fn has_signal(mut self) -> bool {
+        self.finish_window();
+        self.windows > 0 && self.active >= self.windows.min(2)
+    }
 }
 
 fn read_track(file: &mut std::fs::File, buffer: &mut [u8]) -> Result<(), String> {
@@ -1003,9 +1260,14 @@ mod tests {
         let state = AudioState::default();
         assert!(!dictation_enabled(&state));
         assert_eq!(
-            start_recording_blocking(&state, "dictation".into(), None)
-                .err()
-                .as_deref(),
+            start_recording_blocking(
+                &state,
+                "dictation".into(),
+                None,
+                CallPreferences::new(None, None)
+            )
+            .err()
+            .as_deref(),
             Some("Диктовка выключена.")
         );
         assert!(configure_dictation(&state, true, || Err("Shortcut unavailable".into())).is_err());
@@ -1038,6 +1300,8 @@ mod tests {
         let (finish, release) = mpsc::channel();
         state.0.inner.lock().unwrap().active = Some(Session {
             meeting: true,
+            journal: None,
+            call_preferences: CallPreferences::new(None, None),
             stop,
             clock: Arc::new(Mutex::new(CaptureClock::new(Instant::now()))),
             thread: thread::spawn(move || {
@@ -1052,7 +1316,13 @@ mod tests {
             pending.recv().unwrap();
             let finalizing = state.0.inner.try_lock().map(|inner| inner.finalizing);
             let start_blocked = finalizing.as_ref().is_ok_and(|value| *value)
-                && start_recording_blocking(&state, "meeting".into(), None).is_err();
+                && start_recording_blocking(
+                    &state,
+                    "meeting".into(),
+                    None,
+                    CallPreferences::new(None, None),
+                )
+                .is_err();
             let update_blocked = begin_update(&state).is_err();
             finish.send(()).unwrap();
             assert!(start_blocked && update_blocked);
@@ -1074,17 +1344,173 @@ mod tests {
     }
 
     #[test]
+    fn only_calls_persist_before_success_and_archive_is_an_independent_copy() {
+        let state = AudioState::default();
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::store::Store::new(dir.path().join("test.db")));
+        store.init().unwrap();
+        let recording = || {
+            let mut file = tempfile::NamedTempFile::new().unwrap();
+            file.write_all(b"synthetic-only").unwrap();
+            Recorded {
+                file,
+                duration_ms: 17,
+                partial: false,
+                channels: 2,
+                system_audio_present: true,
+            }
+        };
+        state.set_draft_store(store.clone()).unwrap();
+        let dictation = finish_capture(&state, None, recording()).unwrap();
+        assert!(finished_recording(&state, &dictation.recording_id)
+            .unwrap()
+            .is_some());
+        assert!(store.list_recording_drafts().unwrap().is_empty());
+        let prefs = CallPreferences::new(None, None);
+        let journal = Journal::begin(&store, prefs).unwrap();
+        let call = finish_capture(&state, Some((&journal, prefs)), recording()).unwrap();
+        assert!(finished_recording(&state, &call.recording_id)
+            .unwrap()
+            .is_none());
+        let dest = tempfile::tempdir().unwrap();
+        let copy = archive_recording(&state, &call.recording_id, dest.path()).unwrap();
+        assert_eq!(
+            store.delete_recording_draft(&call.recording_id).unwrap(),
+            Some(true)
+        );
+        assert_eq!(std::fs::read(copy).unwrap(), b"synthetic-only");
+    }
+
+    #[test]
+    fn stopped_call_preserves_local_context_before_first_job_across_restart() {
+        let state = AudioState::default();
+        let data = tempfile::tempdir().unwrap();
+        let db_path = data.path().join("test.db");
+        let store = Arc::new(crate::store::Store::new(&db_path));
+        store.init().unwrap();
+        state.set_draft_store(store.clone()).unwrap();
+        let journal = Journal::begin(&store, CallPreferences::new(Some(5), None)).unwrap();
+
+        // Simulate native capture, including join and the same stop command used
+        // by the UI. No upload job or audio-read from the webview is involved.
+        let (stop, stopped) = mpsc::channel();
+        state.0.inner.lock().unwrap().active = Some(Session {
+            meeting: true,
+            journal: Some(Arc::new(journal)),
+            call_preferences: CallPreferences::new(Some(5), None),
+            stop,
+            clock: Arc::new(Mutex::new(CaptureClock::new(Instant::now()))),
+            thread: thread::spawn(move || {
+                stopped.recv().unwrap();
+                let file = tempfile::NamedTempFile::new().unwrap();
+                let mut writer = hound::WavWriter::new(
+                    file.as_file(),
+                    hound::WavSpec {
+                        channels: 2,
+                        sample_rate: 48_000,
+                        bits_per_sample: 16,
+                        sample_format: hound::SampleFormat::Int,
+                    },
+                )
+                .unwrap();
+                writer.write_sample(10_i16).unwrap();
+                writer.write_sample(0_i16).unwrap();
+                writer.finalize().unwrap();
+                Ok(Recorded {
+                    file,
+                    duration_ms: 1,
+                    partial: true,
+                    channels: 2,
+                    system_audio_present: false,
+                })
+            }),
+        });
+
+        let result = stop_recording_blocking(&state).unwrap();
+        assert_eq!(result.capture_channels, 2);
+        assert!(!result.system_audio_present);
+        assert!(result.partial);
+        drop(state);
+        let reopened = crate::store::Store::new(db_path);
+        reopened.init().unwrap();
+        reopened.recover_recording_drafts().unwrap();
+        let drafts = reopened.list_recording_drafts().unwrap();
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0]["state"], "saved");
+        assert_eq!(drafts[0]["attempt_no"], 0);
+        assert_eq!(drafts[0]["capture_partial"], true);
+        assert_eq!(drafts[0]["capture_channels"], 2);
+        assert_eq!(drafts[0]["system_audio_present"], false);
+        assert_eq!(
+            drafts[0]["intent"],
+            serde_json::json!({"speaker_layout":"rm_left_employee_right", "participant_count":5})
+        );
+        assert_eq!(
+            reopened.draft_local_context(&result.recording_id).unwrap(),
+            Some((SEPARATE_LAYOUT.into(), 5))
+        );
+        let file = reopened
+            .draft_audio_path(&result.recording_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(hound::WavReader::open(file).unwrap().spec().channels, 2);
+    }
+
+    #[test]
+    fn system_signal_matches_review_threshold_and_ignores_padding_or_single_spikes() {
+        let mut silence = SystemSignal::default();
+        for n in 0..9600 {
+            silence.push(if n == 4 { 1000 } else { 0 });
+        }
+        assert!(!silence.has_signal());
+        let mut one_window = SystemSignal::default();
+        for n in 0..9600 {
+            one_window.push(if n < 4800 { 200 } else { 0 });
+        }
+        assert!(!one_window.has_signal());
+        let mut two_windows = SystemSignal::default();
+        for _ in 0..9600 {
+            two_windows.push(-200);
+        }
+        assert!(two_windows.has_signal());
+        assert_eq!(
+            CallPreferences::new(Some(0), Some("invalid"))
+                .capture_context(2, false)
+                .speaker_layout,
+            MIXED_LAYOUT
+        );
+        assert_eq!(
+            CallPreferences::new(Some(101), None)
+                .capture_context(2, true)
+                .participant_count,
+            2
+        );
+        assert_eq!(
+            CallPreferences::new(Some(2), Some("mixed"))
+                .capture_context(2, true)
+                .speaker_layout,
+            MIXED_LAYOUT
+        );
+        assert_eq!(
+            CallPreferences::new(Some(5), Some(SEPARATE_LAYOUT))
+                .capture_context(1, false)
+                .speaker_layout,
+            MIXED_LAYOUT
+        );
+    }
+
+    #[test]
     fn finished_recording_lookup_matches_id_and_keeps_file_alive_for_a_reader() {
         let state = AudioState::default();
         let id = uuid::Uuid::new_v4();
         let file = tempfile::NamedTempFile::new().unwrap();
         let path = file.path().to_owned();
-        state.0.inner.lock().unwrap().last_call = Some((id, Arc::new(file)));
+        state.0.inner.lock().unwrap().last_dictation = Some((id, Arc::new(file)));
         assert!(finished_recording(&state, "invalid").unwrap().is_none());
         let reader = finished_recording(&state, &id.to_string())
             .unwrap()
             .unwrap();
-        state.0.inner.lock().unwrap().last_call = None;
+        state.0.inner.lock().unwrap().last_dictation = None;
         assert!(path.exists());
         drop(reader);
         assert!(!path.exists());

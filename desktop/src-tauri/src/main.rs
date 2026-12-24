@@ -577,6 +577,7 @@ fn main() {
             choose_recording_folder,
             clear_recording_folder,
             archive_recording,
+            export::export_recording,
             export::export_transcription,
             export::export_report,
             updater::update_state,

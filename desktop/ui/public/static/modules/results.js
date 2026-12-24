@@ -52,6 +52,12 @@ async function saveAnalysis(result, transcriptId = null) {
     if (result.metadata?.analysis_model_used) {
         formData.append('model_used', result.metadata.analysis_model_used);
     }
+
+    // Use the connector that actually produced this report, not current
+    // settings or a previous meeting's consent.
+    if (result.metadata?.text_route && typeof result.metadata.text_route === 'object') {
+        formData.append('text_route', JSON.stringify(result.metadata.text_route));
+    }
     
     if (result.metadata?.original_filename) {
         formData.append('original_filename', result.metadata.original_filename);
@@ -59,6 +65,7 @@ async function saveAnalysis(result, transcriptId = null) {
     [
         'analysis_type_label',
         'transcription_requested_mode',
+        'transcription_partial',
         'transcription_used_mode',
         'transcription_engine',
         'transcription_elapsed_seconds',
@@ -108,6 +115,11 @@ let historyQuery = '';
 let historyOffset = 0;
 let historyLoadToken = 0;
 let historyDetailToken = 0;
+let oldestFirst = false;
+document.addEventListener('history-order', event => {
+    oldestFirst = event.detail.oldest;
+    void loadHistory();
+});
 let historyDetailRequestId = null;
 
 async function loadHistory({ append = false } = {}) {
@@ -120,6 +132,7 @@ async function loadHistory({ append = false } = {}) {
     more.disabled = true;
     const offset = append ? historyOffset : 0;
     const params = new URLSearchParams({ limit: String(HISTORY_LIMIT), offset: String(offset) });
+    if (oldestFirst) params.set('oldest', 'true');
     if (historyQuery) {
         params.set('q', historyQuery);
         if (!append) void loadTranscriptHits(historyQuery);
@@ -264,9 +277,14 @@ async function openTranscriptHit(hit) {
     if (!feedVariantEls.transcription?.isConnected) {
         feedShowTranscription(feedHasTranscription ? undefined : 'Текст встречи');
     }
+    resultTab('transcript').hidden = false;
+    selectResultView('transcript');
     const text = feedVariantEls.transcription?.querySelector('.transcription-text');
     if (!text) return;
     if (segments?.length) feedShowTimedTranscript(text, segments);
+    else if (text.dataset.timed === 'true') {
+        text.closest('.transcription-wrap')?.querySelector('.transcription-view-toggle')?.click();
+    }
     if (text.classList.contains('is-collapsed')) text.closest('.transcription-wrap')?.querySelector('.msg-more')?.click();
     const turn = hit.segment_idx == null ? null : text.querySelector(`[data-segment-index="${Number(hit.segment_idx)}"]`);
     requestAnimationFrame(() => {
@@ -349,7 +367,14 @@ function renderHistory(history, { append = false } = {}) {
         return;
     }
 
-    history.forEach(item => historyList.appendChild(buildHistoryRow(item)));
+    let group = historyList.lastElementChild?.dataset.group;
+    for (const item of history) {
+        const label = HistoryUtils.groupLabel(item.timestamp);
+        if (group !== label) historyList.appendChild(historyElement('h3', 'history-day', label));
+        const row = buildHistoryRow(item);
+        row.dataset.group = group = label;
+        historyList.appendChild(row);
+    }
     historyOffset += history.length;
     more.hidden = history.length < HISTORY_LIMIT;
     syncRecentSelection();
@@ -486,11 +511,11 @@ function startResultRename() {
     document.getElementById('renameResultBtn').addEventListener('click', startResultRename);
 })();
 
-async function loadAnalysisDetail(analysisId) {
+async function loadAnalysisDetail(analysisId, force = false) {
     if (!canSwitchTranscript()) return;
     const token = ++historyDetailToken;
     historyDetailRequestId = analysisId;
-    if (analysisId === currentAnalysisId) {
+    if (!force && analysisId === currentAnalysisId) {
         resultsSection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         return true;
     }
@@ -502,7 +527,7 @@ async function loadAnalysisDetail(analysisId) {
         const data = await response.json();
         if (token !== historyDetailToken || transcriptInProgress()) return;
         if (data.status === 'success' && data.analysis) {
-            // Display the analysis
+            if (analysisId !== currentAnalysisId) clearChatDraft();
             currentAnalysis = data.analysis.analysis_result;
             currentTranscription = data.analysis.transcription;
             currentAnalysisId = analysisId;
@@ -518,9 +543,7 @@ async function loadAnalysisDetail(analysisId) {
             resetVariants();
             renderAnalysisMetadata(data.analysis);
             updateResultTitle();
-            // The stored record carries no live warnings; the metadata line
-            // already flags a truncated report for history entries.
-            renderAnalysisWarnings([]);
+            renderAnalysisWarnings([], data.analysis);
             const sourceSub = [
                 data.analysis.analysis_type_label || HistoryUtils.typeLabel(data.analysis.analysis_type),
                 data.analysis.analysis_type_label ? '' : HistoryUtils.lengthLabel(data.analysis.length_mode),
@@ -570,13 +593,14 @@ async function loadAnalysisDetail(analysisId) {
 }
 
 async function deleteAnalysis(analysisId) {
-    if (!confirm('Удалить этот анализ из истории? Это нельзя отменить.')) return;
+    if (!confirm('Удалить эту запись истории, её текст, отчёт, варианты и чат? Связанный черновик с локальной копией аудио также будет удалён. Экспортированные файлы останутся.')) return;
 
     try {
         const response = await fetch(`${API_BASE_URL}/api/history/${analysisId}`, {
             method: 'DELETE'
         });
         if (response.ok) {
+            if (recoveryDrafts.some(d => d.history_id === analysisId && d.id === callRecordingId)) forgetDeletedCapture();
             if (analysisId === historyDetailRequestId) historyDetailToken += 1;
             if (analysisId === currentAnalysisId) {
                 currentAnalysisId = null;
@@ -585,7 +609,8 @@ async function deleteAnalysis(analysisId) {
                 hideResults();
                 updateChatVisibility();
             }
-            loadHistory();
+            void loadRecoveryDrafts();
+            void loadHistory();
         } else {
             showError('Не удалось удалить анализ из истории.');
         }
