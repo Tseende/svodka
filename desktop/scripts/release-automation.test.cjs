@@ -5,7 +5,8 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { installers } = require('./release-assets.cjs');
-const { render } = require('./release-notes/index.cjs');
+const { render, bilingual } = require('./release-notes/index.cjs');
+const { parseSummary } = require('./release-notes/summarize.cjs');
 const { syncReadmes } = require('./release-readme.cjs');
 
 const repository = 'Tseende/svodka';
@@ -60,6 +61,24 @@ test('generate a bilingual draft from the previous published stable ancestor, in
         assert.equal(section.match(/^- /gm).length, 3);
         for (const { url } of files) assert.equal(section.split(url).length, 2);
     }
+});
+
+test('accept only bilingual, bounded, plain-text summaries and keep manual pairs verbatim', async () => {
+    assert.deepEqual(parseSummary(JSON.stringify(notes), 1), notes);
+    assert.deepEqual(parseSummary(JSON.stringify(notes) + ' [end of text]\n', 1), notes);
+    for (const invalid of [[], [...notes, ...notes], [{ ru: 'Hello', en: 'Hello' }],
+        [{ ru: 'Поиск', en: 'https://example.org' }], [{ en: 'No translation' }]]) {
+        assert.throws(() => parseSummary(JSON.stringify(invalid), 1));
+    }
+    assert.deepEqual(await bilingual(notes, 'unused'), notes);
+});
+
+test('if the summary engine fails, keep the source and translate missing text locally', async t => {
+    const warn = t.mock.method(console, 'warn', () => {});
+    const [note] = await bilingual([{ priority: 1, en: 'Added search to settings.' }], sandbox(t));
+    assert.equal(warn.mock.callCount(), 1);
+    assert.equal(note.en, 'Added search to settings.');
+    assert.match(note.ru, /поиск/i);
 });
 
 test('first release, plain-text subjects, and OS signing hints', () => {

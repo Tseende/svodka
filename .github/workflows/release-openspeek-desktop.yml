@@ -49,13 +49,44 @@ jobs:
             exit 1
           fi
 
+  notes:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - run: npm ci --prefix desktop/scripts/release-notes --ignore-scripts
       - name: Find published stable releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
             --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' > "$RUNNER_TEMP/published-tags"
+      - name: Get the local summarizer (fall back to offline translation on failure)
+        id: model
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/summary/llama"
+          cd "$RUNNER_TEMP/summary"
+          curl -fsSL --proto '=https' --retry 1 --max-time 60 -o llama.tar.gz \
+            https://github.com/ggml-org/llama.cpp/releases/download/b7540/llama-b7540-bin-ubuntu-x64.tar.gz
+          echo '166305481e497565ab7ff3038bc46d5b87d6052c0077f39db7876e9fc7b2f938  llama.tar.gz' | sha256sum -c -
+          curl -fsSL --proto '=https' --retry 1 --max-time 240 -o qwen.gguf \
+            https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/a06e946bb6b655725eafa393f4a9745d460374c9/Qwen3-4B-Instruct-2507-Q4_K_M.gguf
+          echo '3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597  qwen.gguf' | sha256sum -c -
+          tar -xzf llama.tar.gz -C llama --strip-components=1
+          echo "path=$PWD" >> "$GITHUB_OUTPUT"
       - name: Generate Russian and English release notes
+        env:
+          SVODKA_NOTES_MODEL: ${{ steps.model.outputs.path }}
         run: node desktop/scripts/release-notes/index.cjs "$RUNNER_TEMP/published-tags" "$RUNNER_TEMP/notes.md"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -199,7 +230,7 @@ jobs:
           compression-level: 0
 
   draft:
-    needs: build
+    needs: [build, notes]
     runs-on: ubuntu-latest
     permissions:
       contents: write

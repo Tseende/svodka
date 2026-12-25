@@ -1,5 +1,6 @@
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
+const { summarize } = require('./summarize.cjs');
 const { stableTag, installers } = require('../release-assets.cjs');
 const { minimumSystemVersion } = require('../../src-tauri/tauri.bundle.conf.json').bundle.macOS;
 
@@ -42,10 +43,21 @@ function changes(range, includeMaintenance = false) {
         notes.set(text, { [lang]: text[0].toUpperCase() + text.slice(1), priority });
     }
     if (!notes.size && !includeMaintenance) return changes(range, true);
-    return [...notes.values()].sort((a, b) => a.priority - b.priority).slice(0, 12);
+    return [...notes.values()].sort((a, b) => a.priority - b.priority);
 }
 
-async function bilingual(notes) {
+async function bilingual(changes, modelDir) {
+    // Keep authors' wording. Only group subjects that don't have explicit release notes.
+    const manual = changes.filter(note => !note.priority);
+    const subjects = changes.filter(note => note.priority).slice(0, 24).map(note => note.en || note.ru);
+    let notes = changes.slice(0, 12);
+    if (modelDir && subjects.length && manual.length < 12) {
+        try {
+            notes = [...manual, ...summarize(modelDir, subjects)].slice(0, 12);
+        } catch {
+            console.warn('::warning::Could not summarize commits. Translating individual subjects instead.');
+        }
+    }
     for (const [from, to] of [['en', 'ru'], ['ru', 'en']]) {
         const missing = notes.filter(note => !note[to]);
         if (!missing.length) continue;
@@ -90,8 +102,8 @@ async function main() {
     const previous = previousTag(tag, published);
     const notes = changes(previous ? `${previous}..${tag}` : tag);
     if (!notes.length) notes.push({ ru: `Версия приложения обновлена до ${tag}.`, en: `Updated the app to ${tag}.` });
-    await bilingual(notes);
-    fs.writeFileSync(process.argv[3], render({ repository, tag, previous, notes, signed: OPENSPEEK_SIGN_OS === 'true' }));
+    const translated = await bilingual(notes, process.env.SVODKA_NOTES_MODEL);
+    fs.writeFileSync(process.argv[3], render({ repository, tag, previous, notes: translated, signed: OPENSPEEK_SIGN_OS === 'true' }));
 }
 
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
