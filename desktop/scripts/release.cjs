@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const { decodePublicKey, verifyUpdaterAsset } = require('./verify-update-signature.cjs');
 const path = require('node:path');
+const { platforms, assetStem } = require('./release-assets.cjs');
 
 const desktop = path.join(__dirname, '..');
 const source = path.join(desktop, 'src-tauri');
@@ -8,12 +9,6 @@ const configPath = path.join(source, 'tauri.release.generated.json');
 const { version } = require('../src-tauri/tauri.conf.json');
 const { GITHUB_REF_NAME: tag, OPENSPEEK_RELEASE_REPO: repository } = process.env;
 const publicKey = process.env.OPENSPEEK_UPDATE_KEY?.trim();
-
-const platforms = {
-    'darwin-aarch64': { installer: '.dmg', update: '.app.tar.gz' },
-    'darwin-x86_64': { installer: '.dmg', update: '.app.tar.gz' },
-    'windows-x86_64': { installer: '.exe', update: '.exe' },
-};
 
 function verifyRelease() {
     if (!/^\d+\.\d+\.\d+$/.test(version) || tag !== `v${version}`) {
@@ -42,7 +37,7 @@ function configure() {
 function collect(platform, output) {
     const { installer, update } = platforms[platform];
     const bundle = path.join(source, 'target', 'release', 'bundle');
-    const stem = `svodka-${version}-${platform}`;
+    const stem = assetStem(version, platform);
     function copyOne(directory, suffix) {
         const location = path.join(bundle, directory);
         const files = fs.readdirSync(location).filter(name => name.endsWith(suffix));
@@ -59,7 +54,7 @@ function collect(platform, output) {
 async function finalize(output) {
     const updates = {};
     for (const [platform, { installer, update }] of Object.entries(platforms)) {
-        const stem = `svodka-${version}-${platform}`;
+        const stem = assetStem(version, platform);
         if (!fs.statSync(path.join(output, stem + installer)).size) throw new Error(`Empty installer for ${platform}.`);
 
         const asset = stem + update;

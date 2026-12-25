@@ -7,11 +7,13 @@ on:
       - 'desktop/**'
       - '.github/workflows/check-openspeek-desktop.yml'
       - '.github/workflows/release-openspeek-desktop.yml'
+      - '.github/workflows/release-readme.yml'
   pull_request:
     paths:
       - 'desktop/**'
       - '.github/workflows/check-openspeek-desktop.yml'
       - '.github/workflows/release-openspeek-desktop.yml'
+      - '.github/workflows/release-readme.yml'
   workflow_dispatch:
 
 permissions:
@@ -27,7 +29,8 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
-      - run: node --test desktop/scripts/release.test.cjs
+      - run: npm ci --prefix desktop/scripts/release-notes --ignore-scripts
+      - run: node --test desktop/scripts/release*.test.cjs
   desktop:
     strategy:
       fail-fast: false

@@ -1,0 +1,64 @@
+name: Sync release downloads
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: svodka-release-readme
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'release' && !github.event.release.prerelease && !github.event.release.draft)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Read the latest published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$RUNNER_TEMP/latest.json"
+      - name: Check installer URLs and update both READMEs
+        run: node desktop/scripts/release-readme.cjs "$RUNNER_TEMP/latest.json"
+      - name: Merge only the generated download changes through a pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git add -- README.md README.en.md docs/images/download-{windows,apple-silicon,intel}.svg
+          if git diff --cached --quiet; then
+            echo "Both READMEs already point to the latest installers."
+            exit 0
+          fi
+          git diff --cached --check
+          tag="$(jq -er .tag_name "$RUNNER_TEMP/latest.json")"
+          branch="automation/downloads-$tag-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          title="docs: update Svodka downloads for $tag"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "$title"
+          sha="$(git rev-parse HEAD)"
+          gh auth setup-git
+          git push origin "HEAD:refs/heads/$branch"
+          pr="$(gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
+            --title "$title" --body "Sync installer links and sizes with https://github.com/$GITHUB_REPOSITORY/releases/tag/$tag.")"
+          echo "$pr"
+          # A new release may have become latest since this run began.
+          latest="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .id)"
+          if [[ "$latest" != "$(jq -er .id "$RUNNER_TEMP/latest.json")" ]]; then
+            gh pr close "$pr" --repo "$GITHUB_REPOSITORY" --delete-branch
+            exit 0
+          fi
+          gh pr merge "$pr" --repo "$GITHUB_REPOSITORY" --squash --match-head-commit "$sha" --delete-branch

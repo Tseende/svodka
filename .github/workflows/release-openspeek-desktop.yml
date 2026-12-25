@@ -33,7 +33,11 @@ jobs:
             exit 1
           fi
           git merge-base --is-ancestor HEAD origin/main
-      - run: node --test desktop/scripts/release.test.cjs
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - run: npm ci --prefix desktop/scripts/release-notes --ignore-scripts
+      - run: node --test desktop/scripts/release*.test.cjs
       - run: node desktop/scripts/release.cjs configure
       - name: Require a public update feed
         env:
@@ -44,6 +48,21 @@ jobs:
             echo "The update repository must be public so installed apps can download releases."
             exit 1
           fi
+
+      - name: Find published stable releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' > "$RUNNER_TEMP/published-tags"
+      - name: Generate Russian and English release notes
+        run: node desktop/scripts/release-notes/index.cjs "$RUNNER_TEMP/published-tags" "$RUNNER_TEMP/notes.md"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: draft-notes
+          path: ${{ runner.temp }}/notes.md
+          if-no-files-found: error
+          overwrite: true
 
   build:
     needs: prepare
@@ -194,21 +213,32 @@ jobs:
           path: release-assets
           merge-multiple: true
       - run: node desktop/scripts/release.cjs finalize release-assets
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: draft-notes
+          path: ${{ runner.temp }}/draft-notes
       - name: Upload complete draft to GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" --repo "$OPENSPEEK_RELEASE_REPO" >/dev/null 2>&1; then
-            if [[ "$(gh release view "$GITHUB_REF_NAME" --repo "$OPENSPEEK_RELEASE_REPO" --json isDraft --jq .isDraft)" != "true" ]]; then
+          set -euo pipefail
+          notes="$RUNNER_TEMP/draft-notes/notes.md"
+          test -s "$notes"
+          if gh release view "$GITHUB_REF_NAME" --repo "$OPENSPEEK_RELEASE_REPO" --json isDraft,body > "$RUNNER_TEMP/existing.json"; then
+            if ! jq -e '.isDraft == true' "$RUNNER_TEMP/existing.json" >/dev/null; then
               echo "This version has already been published."
               exit 1
             fi
             gh release upload "$GITHUB_REF_NAME" release-assets/* --clobber --repo "$OPENSPEEK_RELEASE_REPO"
-          else
-            notes="Установщики svodka для macOS и Windows."
-            if [[ "$OPENSPEEK_SIGN_OS" != 'true' ]]; then
-              notes="$notes Подпись ОС для этой сборки не настроена."
+            # Retain edits to the changelog on retries with the same installer metadata.
+            if ! jq -e --rawfile notes "$notes" '
+              (.body // "") as $body | $notes | split("\n")
+              | map(select(startswith("## ") or startswith("**") or startswith("<!-- svodka:")))
+              | all(. as $line | $body | contains($line))
+            ' "$RUNNER_TEMP/existing.json" >/dev/null; then
+              gh release edit "$GITHUB_REF_NAME" --repo "$OPENSPEEK_RELEASE_REPO" --notes-file "$notes"
             fi
+          else
             gh release create "$GITHUB_REF_NAME" release-assets/* --repo "$OPENSPEEK_RELEASE_REPO" \
-              --draft --title "svodka $GITHUB_REF_NAME" --notes "$notes"
+              --draft --verify-tag --title "svodka $GITHUB_REF_NAME" --notes-file "$notes"
           fi

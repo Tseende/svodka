@@ -11,6 +11,7 @@
   После загрузки моделей распознавание работает офлайн, без API-ключа.
 </p>
 
+<!-- svodka:downloads -->
 <p align="center">
   <a href="https://github.com/Tseende/svodka/releases/download/v1.1.0/svodka-1.1.0-windows-x86_64.exe"><img src="docs/images/download-windows.svg" alt="Скачать для Windows x64, EXE, 65 МБ"></a>
   <a href="https://github.com/Tseende/svodka/releases/download/v1.1.0/svodka-1.1.0-darwin-aarch64.dmg"><img src="docs/images/download-apple-silicon.svg" alt="Скачать для Mac с чипом Apple, DMG, 72 МБ"></a>
@@ -18,6 +19,7 @@
   <br>
   <sub><a href="https://github.com/Tseende/svodka/releases/tag/v1.1.0">Установщики v1.1.0 без подписи</a> · macOS 13.4+ · <a href="https://github.com/Tseende/svodka/releases">Релизы</a></sub>
 </p>
+<!-- /svodka:downloads -->
 
 <p align="center">
   <a name="en" href="README.en.md"><strong>English</strong></a> ·
@@ -59,7 +61,7 @@
 <details>
 <summary><strong>Предупреждения при установке и проблемы со звуком</strong></summary>
 
-- Установщики [v1.1.0](https://github.com/Tseende/svodka/releases/tag/v1.1.0) не подписаны сертификатами Apple и Windows. Gatekeeper или SmartScreen могут предупредить об этом или заблокировать запуск. Файлы `.sig` и `latest.json` нужны для обновлений.
+- Если установщик из [последнего релиза](https://github.com/Tseende/svodka/releases/latest) не подписан сертификатом Apple или Windows, Gatekeeper или SmartScreen могут показать предупреждение или заблокировать запуск. Файлы `.sig` и `latest.json` нужны для обновлений.
 - На macOS дайте Svodka доступ к **Микрофону** для записи своего голоса и к **Записи экрана** для захвата системного звука. Для вставки диктовки в другие приложения может понадобиться **Универсальный доступ**.
 - При импорте видео Svodka берёт первую звуковую дорожку. Если в файле несколько дорожек, проверьте, на какой из них записан разговор.
 
@@ -86,7 +88,7 @@
 
 Понадобятся Node.js 22, Rust stable, [системные зависимости Tauri](https://v2.tauri.app/start/prerequisites/) и [инструменты сборки FFmpeg для вашей ОС](desktop/README.md#run-from-source).
 
-Команды ниже собирают версию для разработки. В ветке `developer` уже [исправлен адрес загрузки LAME](https://github.com/Tseende/svodka/commit/276cfaa3767e7dfc640b2ca0b31b36d003d7a6f6). Интерфейс может отличаться от v1.1.0.
+Команды ниже собирают версию для разработки. В ветке `developer` уже [исправлен адрес загрузки LAME](https://github.com/Tseende/svodka/commit/276cfaa3767e7dfc640b2ca0b31b36d003d7a6f6). Интерфейс может отличаться от стабильной версии.
 
 ```sh
 git clone --branch developer https://github.com/Tseende/svodka.git
@@ -108,7 +110,7 @@ npm --prefix desktop run dev
 - **[Распознавание](desktop/src-tauri/src/asr.rs)** идёт через ONNX Runtime. Silero VAD находит участки речи, GigaAM v4 превращает их в текст. Если [Nemotron 3](desktop/src-tauri/src/diarization.rs) не смог разделить голоса, текст всё равно сохраняется.
 - **[Поиск](desktop/src-tauri/src/store.rs)** использует SQLite FTS5. В индексе у каждой реплики есть связь с записью и таймкодом. [Экспорт](desktop/src-tauri/src/export.rs) использует те же границы реплик для субтитров.
 
-Установщик первого прототипа на Python и Electron занимал около 220 МБ. После перехода на Rust и Tauri установщики v1.1.0 занимают 61–72 МБ в зависимости от платформы. Модели загружаются отдельно. Python больше не нужен.
+Установщик первого прототипа на Python и Electron занимал около 220 МБ. После перехода на Rust и Tauri установщики <!-- svodka:sizes -->v1.1.0 занимают 61–72 МБ<!-- /svodka:sizes --> в зависимости от платформы. Модели загружаются отдельно. Python больше не нужен.
 
 </details>
 
