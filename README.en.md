@@ -11,6 +11,7 @@
   Once the models are downloaded, transcription works offline without an API key.
 </p>
 
+<!-- svodka:downloads -->
 <p align="center">
   <a href="https://github.com/Tseende/svodka/releases/download/v1.1.0/svodka-1.1.0-windows-x86_64.exe"><img src="docs/images/download-windows.svg" alt="Download for Windows x64, EXE, 65 MB"></a>
   <a href="https://github.com/Tseende/svodka/releases/download/v1.1.0/svodka-1.1.0-darwin-aarch64.dmg"><img src="docs/images/download-apple-silicon.svg" alt="Download for Apple Silicon Mac, DMG, 72 MB"></a>
@@ -18,6 +19,7 @@
   <br>
   <sub><a href="https://github.com/Tseende/svodka/releases/tag/v1.1.0">Unsigned v1.1.0 installers</a> · macOS 13.4+ · <a href="https://github.com/Tseende/svodka/releases">Releases</a></sub>
 </p>
+<!-- /svodka:downloads -->
 
 <p align="center">
   <a href="README.md"><strong>Русский</strong></a> ·
@@ -59,7 +61,7 @@ Press <kbd>⌘</kbd>+<kbd>K</kbd> on Mac or <kbd>Ctrl</kbd>+<kbd>K</kbd> on Wind
 <details>
 <summary><strong>Installation warnings and missing audio</strong></summary>
 
-- The [v1.1.0 installers](https://github.com/Tseende/svodka/releases/tag/v1.1.0) lack Apple and Windows code-signing certificates. Gatekeeper or SmartScreen may show a warning or block launch. The `.sig` files and `latest.json` are for automatic updates.
+- If an installer from the [latest release](https://github.com/Tseende/svodka/releases/latest) lacks an Apple or Windows code signature, Gatekeeper or SmartScreen may show a warning or block launch. The `.sig` files and `latest.json` are for automatic updates.
 - On macOS, grant **Microphone** access for your voice and **Screen Recording** access for system audio. Pasting dictation into other apps may require **Accessibility** access.
 - When importing a video, Svodka reads the first audio track. If the file contains several tracks, check which one carries the conversation.
 
@@ -86,7 +88,7 @@ For local processing, select **Настройки → Расшифровка →
 
 Install Node.js 22, stable Rust, the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) and the [FFmpeg build tools for your platform](desktop/README.md#run-from-source).
 
-These commands use the `developer` branch, which includes the [updated LAME download URL](https://github.com/Tseende/svodka/commit/276cfaa3767e7dfc640b2ca0b31b36d003d7a6f6). Its interface may differ from v1.1.0.
+These commands use the `developer` branch, which includes the [updated LAME download URL](https://github.com/Tseende/svodka/commit/276cfaa3767e7dfc640b2ca0b31b36d003d7a6f6). Its interface may differ from the latest stable release.
 
 ```sh
 git clone --branch developer https://github.com/Tseende/svodka.git
@@ -108,7 +110,7 @@ npm --prefix desktop run dev
 - **[Speech recognition](desktop/src-tauri/src/asr.rs)** runs through ONNX Runtime. Silero VAD detects speech and GigaAM v4 transcribes it. If [Nemotron 3](desktop/src-tauri/src/diarization.rs) can’t separate speakers, you still get the transcript.
 - **[Search](desktop/src-tauri/src/store.rs)** uses SQLite FTS5. Each indexed line links to its meeting and timestamp. [Subtitle export](desktop/src-tauri/src/export.rs) uses the same segment boundaries.
 
-The first Python and Electron prototype shipped with a roughly 220 MB installer. With Rust and Tauri, the v1.1.0 installers range from 61 to 72 MB depending on the platform. The models download separately. You no longer need to install Python.
+The first Python and Electron prototype shipped with a roughly 220 MB installer. With Rust and Tauri, the <!-- svodka:sizes -->v1.1.0 installers range from 61 to 72 MB<!-- /svodka:sizes --> depending on the platform. The models download separately. You no longer need to install Python.
 
 </details>
 

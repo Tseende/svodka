@@ -1,0 +1,9 @@
+{
+  "name": "svodka-release-notes",
+  "private": true,
+  "dependencies": {
+    "@anylang/bergamot-wasm": "1.0.0",
+    "@langle/mt-en-ru": "2026.1125.0",
+    "@langle/mt-ru-en": "2026.1207.0"
+  }
+}
