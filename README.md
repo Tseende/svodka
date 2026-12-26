@@ -13,9 +13,9 @@
 
 <!-- svodka:downloads -->
 <p align="center">
-  <a href="https://github.com/Tseende/svodka/releases/download/v1.1.0/svodka-1.1.0-windows-x86_64.exe"><img src="docs/images/download-windows.svg" alt="Скачать для Windows x64, EXE, 65 МБ"></a>
-  <a href="https://github.com/Tseende/svodka/releases/download/v1.1.0/svodka-1.1.0-darwin-aarch64.dmg"><img src="docs/images/download-apple-silicon.svg" alt="Скачать для Mac с чипом Apple, DMG, 72 МБ"></a>
-  <a href="https://github.com/Tseende/svodka/releases/download/v1.1.0/svodka-1.1.0-darwin-x86_64.dmg"><img src="docs/images/download-intel.svg" alt="Скачать для Mac с процессором Intel, DMG, 61 МБ"></a>
+  <a href="https://github.com/Tseende/svodka/releases/download/v1.1.0/svodka-1.1.0-windows-x86_64.exe"><img src="docs/images/download-windows.svg" alt="Скачать Svodka v1.1.0 для Windows x64, EXE, 65 МБ"></a>
+  <a href="https://github.com/Tseende/svodka/releases/download/v1.1.0/svodka-1.1.0-darwin-aarch64.dmg"><img src="docs/images/download-apple-silicon.svg" alt="Скачать Svodka v1.1.0 для Mac Apple Silicon, DMG, 72 МБ"></a>
+  <a href="https://github.com/Tseende/svodka/releases/download/v1.1.0/svodka-1.1.0-darwin-x86_64.dmg"><img src="docs/images/download-intel.svg" alt="Скачать Svodka v1.1.0 для Mac Intel, DMG, 61 МБ"></a>
   <br>
   <sub><a href="https://github.com/Tseende/svodka/releases/tag/v1.1.0">Установщики v1.1.0 без подписи</a> · macOS 13.4+ · <a href="https://github.com/Tseende/svodka/releases">Релизы</a></sub>
 </p>
