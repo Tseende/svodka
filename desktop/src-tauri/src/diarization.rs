@@ -209,7 +209,7 @@ impl DiarizationService {
         self.run_with_fallback_cancelable(wav, gpu_device(), timeout_for(wav), cancel)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn run_with_fallback(
         &self,
         wav: &Path,

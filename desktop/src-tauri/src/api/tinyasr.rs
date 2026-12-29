@@ -78,17 +78,15 @@ fn executable_file(path: &Path) -> bool {
     let Ok(meta) = path.metadata() else {
         return false;
     };
-    if !meta.is_file() {
-        return false;
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o100 == 0 {
-            return false;
-        }
+        meta.is_file() && meta.permissions().mode() & 0o100 != 0
     }
-    true
+    #[cfg(not(unix))]
+    {
+        meta.is_file()
+    }
 }
 
 impl TinyAsr {

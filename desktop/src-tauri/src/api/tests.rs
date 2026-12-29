@@ -1315,7 +1315,7 @@ fn raw_asr_restores_through_http_after_model_correction() {
             channel: None,
             text: "Пятница 15".into(),
         };
-        let id = db.checkpoint_transcript(&json!({"transcription":"Пятница 15","analysis_result":"","analysis_type":"Arbitrary","length_mode":"Medium"}), &[original.clone()], None, "token", false).unwrap().unwrap();
+        let id = db.checkpoint_transcript(&json!({"transcription":"Пятница 15","analysis_result":"","analysis_type":"Arbitrary","length_mode":"Medium"}), std::slice::from_ref(&original), None, "token", false).unwrap().unwrap();
         let corrected = crate::export::Cue {
             text: "Пятница 50".into(),
             ..original

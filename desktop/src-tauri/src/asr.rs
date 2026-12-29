@@ -851,6 +851,7 @@ mod tests {
                 &root.join("tests/fixtures/gigaam").join(name),
                 false,
                 &mut recognizer,
+                Arc::new(AtomicBool::new(false)),
             )
             .unwrap_or_else(|error| panic!("{name}: {error}"));
             assert!(

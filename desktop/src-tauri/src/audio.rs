@@ -1254,6 +1254,15 @@ mod mac_system {
 }
 
 #[cfg(test)]
+pub(crate) fn seed_test_dictation(
+    state: &AudioState,
+    id: uuid::Uuid,
+    file: tempfile::NamedTempFile,
+) {
+    state.0.inner.lock().unwrap().last_dictation = Some((id, Arc::new(file)));
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1709,13 +1718,4 @@ mod tests {
         assert_eq!(&samples[51..483], &[0; 432]);
         assert_eq!(&samples[483..], &[8191; 48]);
     }
-}
-
-#[cfg(test)]
-pub(crate) fn seed_test_dictation(
-    state: &AudioState,
-    id: uuid::Uuid,
-    file: tempfile::NamedTempFile,
-) {
-    state.0.inner.lock().unwrap().last_dictation = Some((id, Arc::new(file)));
 }
