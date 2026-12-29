@@ -11,7 +11,15 @@ fn runtime(test: impl Future<Output = ()>) {
 }
 
 async fn serve(data: &Path, ffmpeg: PathBuf, ort: Option<PathBuf>) -> (Client, String) {
-    let router = router(data, ffmpeg, ort, "nemo-speech".into(), "test-token", Default::default()).unwrap();
+    let router = router(
+        data,
+        ffmpeg,
+        ort,
+        "nemo-speech".into(),
+        "test-token",
+        Default::default(),
+    )
+    .unwrap();
     serve_router(router).await
 }
 
@@ -108,22 +116,59 @@ fn report_template_preserves_markdown_whitespace() {
         let templates = listed["templates"].as_array().unwrap();
         assert!(templates.contains(&saved["template"]));
         let screening = templates.iter().find(|row| row["id"] == -12).unwrap();
-        assert!(screening["prompt"].as_str().unwrap().starts_with("Ты помощник рекрутера."));
-        client.post(format!("{url}/api/save_analysis")).bearer_auth("test-token")
-            .multipart(multipart::Form::new()
-                .text("analysis_type", "Custom--12")
-                .text("length_mode", "Medium")
-                .text("analysis_result", "Итоги встречи"))
-            .send().await.unwrap().error_for_status().unwrap();
-        let builtin = templates.iter().find(|t| t["name"] == "Произвольный").unwrap();
+        assert!(screening["prompt"]
+            .as_str()
+            .unwrap()
+            .starts_with("Ты помощник рекрутера."));
+        client
+            .post(format!("{url}/api/save_analysis"))
+            .bearer_auth("test-token")
+            .multipart(
+                multipart::Form::new()
+                    .text("analysis_type", "Custom--12")
+                    .text("length_mode", "Medium")
+                    .text("analysis_result", "Итоги встречи"),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let builtin = templates
+            .iter()
+            .find(|t| t["name"] == "Произвольный")
+            .unwrap();
         let id = builtin["id"].as_i64().unwrap();
         let row = format!("{endpoint}/{id}");
-        client.put(&row).bearer_auth("test-token")
-            .json(&json!({"name":"Мой шаблон","prompt":prompt})).send().await.unwrap().error_for_status().unwrap();
-        let types: Value = client.get(format!("{url}/api/types")).bearer_auth("test-token")
-            .send().await.unwrap().json().await.unwrap();
+        client
+            .put(&row)
+            .bearer_auth("test-token")
+            .json(&json!({"name":"Мой шаблон","prompt":prompt}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let types: Value = client
+            .get(format!("{url}/api/types"))
+            .bearer_auth("test-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
         assert_eq!(types["types"]["Arbitrary"], "Мой шаблон");
-        assert_eq!(client.delete(row).bearer_auth("test-token").send().await.unwrap().status(), 204);
+        assert_eq!(
+            client
+                .delete(row)
+                .bearer_auth("test-token")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            204
+        );
         let db = Store::new(data.path().join("analysis_history.db"));
         db.init().unwrap();
         assert!(db.get_template(id).unwrap().is_none());
@@ -215,32 +260,67 @@ fn desktop_http_contract_and_persisted_history() {
         let id = saved["id"].as_i64().unwrap();
         let db = Store::new(data.path().join("analysis_history.db"));
         assert_eq!(db.get_segments(id).unwrap()[0].start_ms, 1234);
-        assert!(db.save_chat_exchange(id, "Что решили?", "Согласовали план", "deepseek-chat").unwrap());
+        assert!(db
+            .save_chat_exchange(id, "Что решили?", "Согласовали план", "deepseek-chat")
+            .unwrap());
         let path = format!("history/{id}");
         let search: Value = route(Method::GET, "history/search")
             .query(&[("q", "тестоград-бан")])
-            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
         assert_eq!(search["results"][0]["segment_idx"], 1);
         assert_eq!(search["results"][0]["start_ms"], 1567);
         let segments: Value = route(Method::GET, &format!("{path}/segments"))
-            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
-        assert_eq!(segments["segments"][1][0], search["results"][0]["segment_idx"]);
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            segments["segments"][1][0],
+            search["results"][0]["segment_idx"]
+        );
         assert_eq!(segments["segments"][1][1]["text"], "Тестоград-Банк");
         let stats: Value = route(Method::GET, &format!("{path}/stats"))
-            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
         assert_eq!(stats["stats"]["participants"][0]["speaker"], "Микрофон");
         assert_eq!(stats["stats"]["labelled_speech_ms"], 2366);
         let glossary = json!({"entries":[{"correct":"Тестоград-Банк","wrong":["Тестоград банк"]}]});
         let saved_glossary: Value = route(Method::PUT, "glossary")
             .json(&glossary)
-            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
         assert_eq!(saved_glossary["entries"], glossary["entries"]);
         let conflicting = route(Method::PUT, "glossary")
             .json(&json!({"entries":[
                 {"correct":"Тестоград-Банк","wrong":["Тестоград банк"]},
                 {"correct":"Тестоград","wrong":["тестоград   банк"]}
             ]}))
-            .send().await.unwrap();
+            .send()
+            .await
+            .unwrap();
         assert!(conflicting.status().is_client_error());
         let renamed = route(Method::PATCH, &path)
             .json(&json!({"title":"Новая встреча"}))
@@ -255,9 +335,17 @@ fn desktop_http_contract_and_persisted_history() {
         assert_eq!(renamed["title"], "Новая встреча");
 
         let (_, new_url) = serve(data.path(), "ffmpeg".into(), None).await;
-        let stored_glossary: Value = client.get(format!("{new_url}/api/glossary"))
+        let stored_glossary: Value = client
+            .get(format!("{new_url}/api/glossary"))
             .bearer_auth("test-token")
-            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
         assert_eq!(stored_glossary["entries"], glossary["entries"]);
         let history: Value = client
             .get(format!("{new_url}/api/history"))
@@ -272,13 +360,29 @@ fn desktop_http_contract_and_persisted_history() {
             .await
             .unwrap();
         assert_eq!(history["history"][0]["id"], id);
-        let detail = client.get(format!("{new_url}/api/history/{id}"))
-            .bearer_auth("test-token").send().await.unwrap()
-            .error_for_status().unwrap().json::<Value>().await.unwrap();
+        let detail = client
+            .get(format!("{new_url}/api/history/{id}"))
+            .bearer_auth("test-token")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
         assert_eq!(detail["analysis"]["subtitle_timing"], "exact");
-        let chat = client.get(format!("{new_url}/api/analyses/{id}/chat"))
-            .bearer_auth("test-token").send().await.unwrap()
-            .error_for_status().unwrap().json::<Value>().await.unwrap();
+        let chat = client
+            .get(format!("{new_url}/api/analyses/{id}/chat"))
+            .bearer_auth("test-token")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
         assert!(chat["messages"][0]["model_used"].is_null());
         assert_eq!(chat["messages"][1]["model_used"], "deepseek-chat");
         let reopened: Value = client
@@ -302,19 +406,37 @@ fn history_preserves_text_source_without_inferred_subtitles() {
         let data = tempfile::tempdir().unwrap();
         let (client, url) = serve(data.path(), "ffmpeg".into(), None).await;
         let source = "[00:00:00] Начало встречи";
-        let saved: Value = client.post(format!("{url}/api/save_analysis"))
+        let saved: Value = client
+            .post(format!("{url}/api/save_analysis"))
             .bearer_auth("test-token")
-            .multipart(multipart::Form::new()
-                .text("analysis_type", "OneOnOne")
-                .text("length_mode", "Medium")
-                .text("analysis_result", "Отчёт")
-                .text("source_kind", "text")
-                .text("transcription", source))
-            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+            .multipart(
+                multipart::Form::new()
+                    .text("analysis_type", "OneOnOne")
+                    .text("length_mode", "Medium")
+                    .text("analysis_result", "Отчёт")
+                    .text("source_kind", "text")
+                    .text("transcription", source),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
         let id = saved["id"].as_i64().unwrap();
-        let detail: Value = client.get(format!("{url}/api/history/{id}"))
+        let detail: Value = client
+            .get(format!("{url}/api/history/{id}"))
             .bearer_auth("test-token")
-            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
         assert_eq!(detail["analysis"]["source_kind"], "text");
         assert_eq!(detail["analysis"]["transcription"], source);
         assert_eq!(detail["analysis"]["subtitle_timing"], "unavailable");
@@ -330,47 +452,96 @@ fn standalone_transcription_is_searchable_and_accepts_a_report_on_the_same_recor
         let data = tempfile::tempdir().unwrap();
         let (client, url) = serve(data.path(), "ffmpeg".into(), None).await;
         let request = |method, path: &str| {
-            client.request(method, format!("{url}/api/{path}")).bearer_auth("test-token")
+            client
+                .request(method, format!("{url}/api/{path}"))
+                .bearer_auth("test-token")
         };
         let saved: Value = request(Method::POST, "save_analysis")
-            .multipart(multipart::Form::new()
-                .text("analysis_type", "Arbitrary")
-                .text("length_mode", "Medium")
-                .text("analysis_result", "")
-                .text("original_filename", "voice.ogg")
-                .text("transcription_partial", "true")
-                .text("transcription", "Согласовали релиз.")
-                .text("segments", r#"[{"start_ms":1200,"end_ms":3100,"text":"Согласовали релиз."}]"#))
-            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+            .multipart(
+                multipart::Form::new()
+                    .text("analysis_type", "Arbitrary")
+                    .text("length_mode", "Medium")
+                    .text("analysis_result", "")
+                    .text("original_filename", "voice.ogg")
+                    .text("transcription_partial", "true")
+                    .text("transcription", "Согласовали релиз.")
+                    .text(
+                        "segments",
+                        r#"[{"start_ms":1200,"end_ms":3100,"text":"Согласовали релиз."}]"#,
+                    ),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
         let id = saved["id"].as_i64().unwrap();
         assert_eq!(saved["segments_saved"], true);
         let path = format!("history/{id}");
         let renamed = request(Method::PATCH, &path)
             .json(&json!({"title":"Голосовое о релизе"}))
-            .send().await.unwrap();
+            .send()
+            .await
+            .unwrap();
         assert!(renamed.status().is_success());
 
-        let reopened: Value = request(Method::GET, &path).send().await.unwrap().json().await.unwrap();
+        let reopened: Value = request(Method::GET, &path)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
         assert_eq!(reopened["analysis"]["transcription_partial"], 1);
         assert_eq!(reopened["analysis"]["analysis_result"], "");
         assert_eq!(reopened["analysis"]["subtitle_timing"], "exact");
         let matches: Value = request(Method::GET, "history/search")
-            .query(&[("q", "релиз")]).send().await.unwrap().json().await.unwrap();
+            .query(&[("q", "релиз")])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
         assert_eq!(matches["results"][0]["analysis_id"], id);
         assert_eq!(matches["results"][0]["start_ms"], 1200);
 
         let completed: Value = request(Method::POST, "save_analysis")
-            .multipart(multipart::Form::new()
-                .text("transcript_id", id.to_string())
-                .text("analysis_type", "Arbitrary")
-                .text("length_mode", "Medium")
-                .text("analysis_result", "Отчёт о релизе."))
-            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+            .multipart(
+                multipart::Form::new()
+                    .text("transcript_id", id.to_string())
+                    .text("analysis_type", "Arbitrary")
+                    .text("length_mode", "Medium")
+                    .text("analysis_result", "Отчёт о релизе."),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
         assert_eq!(completed["id"], id);
-        let history: Value = request(Method::GET, "history").send().await.unwrap().json().await.unwrap();
+        let history: Value = request(Method::GET, "history")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
         assert_eq!(history["history"].as_array().unwrap().len(), 1);
         assert_eq!(history["history"][0]["title"], "Голосовое о релизе");
-        let report: Value = request(Method::GET, &path).send().await.unwrap().json().await.unwrap();
+        let report: Value = request(Method::GET, &path)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
         assert_eq!(report["analysis"]["transcription_partial"], 1);
         assert_eq!(report["analysis"]["analysis_result"], "Отчёт о релизе.");
         assert_eq!(report["analysis"]["transcription"], "Согласовали релиз.");
@@ -399,7 +570,7 @@ fn managed_call_checkpoint_failure_restart_and_text_only_report_retry() {
         let db = app.store.clone();
         let asr_count = Arc::new(AtomicUsize::new(0));
         let n = asr_count.clone();
-        app.test_transcriber = Some(Arc::new(move |path| {
+        app.test_transcriber = Some(Arc::new(move |path, _| {
             assert_eq!(std::fs::read(path).unwrap(), b"RIFFsynthetic");
             n.fetch_add(1, Ordering::SeqCst);
             Ok(crate::asr::Transcription {
@@ -517,7 +688,10 @@ fn managed_call_checkpoint_failure_restart_and_text_only_report_retry() {
             db.get_analysis(history).unwrap().unwrap()["capture_partial"],
             1
         );
-        assert_eq!(db.get_history(2, 0, None, false).unwrap()[0]["capture_partial"], 1);
+        assert_eq!(
+            db.get_history(2, 0, None, false).unwrap()[0]["capture_partial"],
+            1
+        );
 
         assert_eq!(
             db.get_analysis(history).unwrap().unwrap()["transcription"],
@@ -557,7 +731,7 @@ fn managed_call_checkpoint_failure_restart_and_text_only_report_retry() {
             assert_eq!(text, "синтетический созвон");
             Ok("Новый отчёт".into())
         }));
-        restored.test_transcriber = Some(Arc::new(|_| panic!("retry must not re-read audio")));
+        restored.test_transcriber = Some(Arc::new(|_, _| panic!("retry must not re-read audio")));
         let cfg = restored.settings.config().unwrap();
         let fresh = json!(providers::resolve_route(&cfg.provider, &cfg.analysis_model).unwrap());
         let (client, url) = serve_router(app_router(restored)).await;
@@ -627,7 +801,7 @@ fn http_draft_timeout_fences_late_worker_and_rejects_duplicate_and_stale_cloud()
         let entered = attempts.clone();
         let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let gate = release.clone();
-        app.test_transcriber = Some(Arc::new(move |_| {
+        app.test_transcriber = Some(Arc::new(move |_, _| {
             assert_eq!(
                 active.fetch_add(1, Ordering::SeqCst),
                 0,
@@ -763,7 +937,7 @@ fn closing_legacy_http_upload_does_not_cancel_its_saved_text() {
         let begun = entered.clone();
         let gate = Arc::new(AtomicBool::new(false));
         let release = gate.clone();
-        state.test_transcriber = Some(Arc::new(move |_| {
+        state.test_transcriber = Some(Arc::new(move |_, _| {
             begun.store(true, Ordering::Release);
             for _ in 0..250 {
                 if release.load(Ordering::Acquire) {
@@ -991,6 +1165,472 @@ fn legacy_text_actions_reject_stale_routes_before_network_and_cached_variant_is_
             .unwrap();
         assert_eq!(cached.status(), 200);
         assert_eq!(cached.json::<Value>().await.unwrap()["cached"], true);
+        let change = crate::store::library::Edit::Text {
+            text: "исправленный текст".into(),
+        };
+        assert!(db.edit(id, 0, change).unwrap());
+        let current = settings.snapshot().unwrap()["settings"]["analysis_route"].to_string();
+        for form in [
+            summary().text("cache_only", "true"),
+            summary()
+                .text("force", "true")
+                .text("confirmed_text_route", current),
+        ] {
+            let stale = variant(form).send().await.unwrap();
+            assert_eq!(stale.status(), 409);
+            assert!(stale.json::<Value>().await.unwrap()["code"].is_null());
+        }
         assert_eq!(sent.load(Ordering::SeqCst), 3);
+    });
+}
+
+#[test]
+fn cancel_batch_upload_before_checkpoint_and_reuse_slot() {
+    runtime(async {
+        let data = tempfile::tempdir().unwrap();
+        let mut state = app_state(
+            data.path(),
+            "ffmpeg".into(),
+            None,
+            "nemo-speech".into(),
+            "batch-token",
+        )
+        .unwrap();
+        let db = state.store.clone();
+        let block = state
+            .native_asr_slots
+            .clone()
+            .acquire_owned()
+            .await
+            .unwrap();
+        state.test_transcriber = Some(Arc::new(|_, _| {
+            Ok(crate::asr::Transcription {
+                partial: false,
+                device: "cpu",
+                segments: vec![crate::asr::Segment {
+                    text: "Встреча".into(),
+                    start: 0.1,
+                    end: 1.9,
+                    speaker: None,
+                    channel: None,
+                }],
+            })
+        }));
+        let (client, url) = serve_router(app_router(state)).await;
+        let endpoint = format!("{url}/api/analyze_audio/jobs");
+        let upload = || {
+            client.post(&endpoint).bearer_auth("batch-token").multipart(
+                multipart::Form::new()
+                    .text("batch", "true")
+                    .text("source_kind", "call_recording")
+                    .text("transcribe_only", "true")
+                    .part(
+                        "file",
+                        multipart::Part::bytes(vec![0]).file_name("call.wav"),
+                    ),
+            )
+        };
+        let job: Value = upload()
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let task = format!("{endpoint}/{}", job["job_id"].as_str().unwrap());
+        assert_eq!(client.delete(&task).send().await.unwrap().status(), 401);
+        assert_eq!(
+            client
+                .delete(&task)
+                .bearer_auth("batch-token")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            202
+        );
+        drop(block);
+        let poll = |url: String| {
+            let client = client.clone();
+            async move {
+                tokio::time::timeout(std::time::Duration::from_secs(8), async {
+                    loop {
+                        let response = client
+                            .get(&url)
+                            .bearer_auth("batch-token")
+                            .send()
+                            .await
+                            .unwrap();
+                        if response.status() != 202 {
+                            return response;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    }
+                })
+                .await
+                .unwrap()
+            }
+        };
+        assert_eq!(poll(task).await.status(), 409);
+        let job: Value = upload().send().await.unwrap().json().await.unwrap();
+        let task = format!("{endpoint}/{}", job["job_id"].as_str().unwrap());
+        assert_eq!(poll(task.clone()).await.status(), 200);
+        assert_eq!(
+            client
+                .delete(&task)
+                .bearer_auth("batch-token")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            409
+        );
+        assert_eq!(db.get_history(10, 0, None, false).unwrap().len(), 1);
+    });
+}
+
+mod ollama;
+
+mod tinyasr;
+
+#[test]
+fn raw_asr_restores_through_http_after_model_correction() {
+    runtime(async {
+        let data = tempfile::tempdir().unwrap();
+        let state = app_state(
+            data.path(),
+            "ffmpeg".into(),
+            None,
+            "nemo-speech".into(),
+            "raw-token",
+        )
+        .unwrap();
+        let db = state.store.clone();
+        let original = crate::export::Cue {
+            start_ms: 1000,
+            end_ms: 2000,
+            speaker: None,
+            channel: None,
+            text: "Пятница 15".into(),
+        };
+        let id = db.checkpoint_transcript(&json!({"transcription":"Пятница 15","analysis_result":"","analysis_type":"Arbitrary","length_mode":"Medium"}), &[original.clone()], None, "token", false).unwrap().unwrap();
+        let corrected = crate::export::Cue {
+            text: "Пятница 50".into(),
+            ..original
+        };
+        assert!(db
+            .save_corrected_checkpoint(
+                id,
+                "token",
+                "Пятница 50",
+                &[corrected],
+                &json!({"provider":"test"})
+            )
+            .unwrap());
+        let (client, url) = serve_router(app_router(state)).await;
+        let endpoint = format!("{url}/api/history/{id}");
+        let detail: Value = client
+            .get(&endpoint)
+            .bearer_auth("raw-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(detail["analysis"]["raw_available"], 1);
+        assert_eq!(
+            client
+                .post(format!("{endpoint}/edit"))
+                .bearer_auth("raw-token")
+                .json(&json!({"revision":0,"action":"restore_raw"}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            204
+        );
+        let row = db.get_analysis(id).unwrap().unwrap();
+        assert_eq!(row["transcription"], "Пятница 15");
+        assert_eq!(db.get_segments(id).unwrap()[0].text, "Пятница 15");
+        assert_eq!(row["revision"], 1);
+        assert!(row["cleanup_route"].is_null());
+        assert_eq!(db.search_transcripts("50", 10, 0).unwrap().len(), 0);
+    });
+}
+
+#[test]
+fn retained_call_survives_checkpoint_crash_and_explicit_audio_discard_keeps_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Store::new(dir.path().join("db"));
+    db.init().unwrap();
+    db.preferences(false, true, vec![]).unwrap();
+    let id = uuid::Uuid::new_v4();
+    let wav = NamedTempFile::new().unwrap();
+    std::fs::write(wav.path(), b"RIFFsynthetic").unwrap();
+    db.save_recording_draft(id, &wav, 1000, false).unwrap();
+    let id = id.to_string();
+    let attempt = db.begin_draft_attempt(&id, &json!({})).unwrap().unwrap();
+    let path = db.draft_audio_path(&id).unwrap().unwrap();
+    let h=db.checkpoint_transcript(&json!({"transcription":"Встреча","analysis_result":"","analysis_type":"Arbitrary","length_mode":"Medium"}),&[],Some((&id,&attempt)),"token",false).unwrap().unwrap();
+    db.recover_recording_drafts().unwrap();
+    assert!(
+        path.exists(),
+        "retained WAV must survive a restart until MP3 exists"
+    );
+    assert_eq!(
+        db.list_recording_drafts().unwrap()[0]["state"],
+        "audio_copy_pending"
+    );
+    assert!(db.playback(h).unwrap().is_none());
+    assert_eq!(db.delete_recording_draft(&id).unwrap(), Some(true));
+    assert!(!path.exists());
+    assert_eq!(
+        db.get_analysis(h).unwrap().unwrap()["transcription"],
+        "Встреча"
+    );
+}
+
+#[test]
+fn hot_dictation_is_ephemeral_even_with_retention_enabled_and_import_is_persisted() {
+    runtime(async {
+        let data = tempfile::tempdir().unwrap();
+        let mut state = app_state(
+            data.path(),
+            "ffmpeg".into(),
+            None,
+            "nemo-speech".into(),
+            "dict-token",
+        )
+        .unwrap();
+        state.store.preferences(false, true, vec![]).unwrap();
+        let db = state.store.clone();
+        state.test_transcriber = Some(Arc::new(|_, _| {
+            Ok(crate::asr::Transcription {
+                partial: false,
+                device: "cpu",
+                segments: vec![crate::asr::Segment {
+                    start: 0.,
+                    end: 1.,
+                    text: "Приватная тестовая фраза".into(),
+                    channel: None,
+                    speaker: None,
+                }],
+            })
+        }));
+        let id = uuid::Uuid::new_v4();
+        crate::audio::seed_test_dictation(&state.audio, id, NamedTempFile::new().unwrap());
+        let (client, url) = serve_router(app_router(state)).await;
+        let job:Value=client.post(format!("{url}/api/recording/{id}/jobs")).bearer_auth("dict-token").json(&json!({"source_kind":"dictation","transcription_mode":"local","transcribe_only":"true"})).send().await.unwrap().json().await.unwrap();
+        let jobid = job["job_id"].as_str().unwrap();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let r = client
+                    .get(format!("{url}/api/analyze_audio/jobs/{jobid}"))
+                    .bearer_auth("dict-token")
+                    .send()
+                    .await
+                    .unwrap();
+                if r.status() != 202 {
+                    break r;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(result.status(), 200);
+        let body: Value = result.json().await.unwrap();
+        assert_eq!(body["transcription"], "Приватная тестовая фраза");
+        assert!(body["history_id"].is_null());
+        assert!(db.get_history(2, 0, None, false).unwrap().is_empty());
+        // A normal imported recording is persisted; no private data is used.
+        db.preferences(false, false, vec![]).unwrap();
+        let res = client
+            .post(format!("{url}/api/analyze_audio"))
+            .bearer_auth("dict-token")
+            .multipart(
+                multipart::Form::new()
+                    .text("source_kind", "call_recording")
+                    .text("transcription_mode", "local")
+                    .text("transcribe_only", "true")
+                    .part(
+                        "file",
+                        multipart::Part::bytes(vec![0]).file_name("sample.wav"),
+                    ),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 200);
+        let body: Value = res.json().await.unwrap();
+        assert!(body["history_id"].is_number());
+        assert_eq!(db.get_history(2, 0, None, false).unwrap().len(), 1);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn cancel_running_native_process_over_http_releases_asr_slot() {
+    runtime(async {
+        let data = tempfile::tempdir().unwrap();
+        let marker = data.path().join("running");
+        let mut state = app_state(
+            data.path(),
+            "ffmpeg".into(),
+            None,
+            "nemo-speech".into(),
+            "cancel-test",
+        )
+        .unwrap();
+        let db = state.store.clone();
+        let observed = marker.clone();
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        state.test_transcriber = Some(Arc::new(move |_, stop| {
+            if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                let mut cmd = std::process::Command::new("/bin/sh");
+                cmd.args(["-c", "echo active > \"$1\"; exec /bin/sleep 20", "test"])
+                    .arg(&observed);
+                crate::process::run_command_cancelable(
+                    &mut cmd,
+                    std::time::Duration::from_secs(30),
+                    "cancelled",
+                    stop,
+                )?;
+            }
+            Ok(crate::asr::Transcription {
+                partial: false,
+                device: "cpu",
+                segments: vec![crate::asr::Segment {
+                    start: 0.,
+                    end: 1.,
+                    text: "Следующий файл".into(),
+                    channel: None,
+                    speaker: None,
+                }],
+            })
+        }));
+        let (client, url) = serve_router(app_router(state)).await;
+        let endpoint = format!("{url}/api/analyze_audio/jobs");
+        let upload = || {
+            client.post(&endpoint).bearer_auth("cancel-test").multipart(
+                multipart::Form::new()
+                    .text("source_kind", "call_recording")
+                    .text("transcription_mode", "local")
+                    .text("transcribe_only", "true")
+                    .text("batch", "true")
+                    .part(
+                        "file",
+                        multipart::Part::bytes(vec![0]).file_name("sample.wav"),
+                    ),
+            )
+        };
+        let job: Value = upload().send().await.unwrap().json().await.unwrap();
+        let id = job["job_id"].as_str().unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !marker.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            client
+                .delete(format!("{endpoint}/{id}"))
+                .bearer_auth("cancel-test")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            202
+        );
+        let poll = |job: String| {
+            let client = client.clone();
+            let endpoint = endpoint.clone();
+            async move {
+                tokio::time::timeout(std::time::Duration::from_secs(4), async {
+                    loop {
+                        let r = client
+                            .get(format!("{endpoint}/{job}"))
+                            .bearer_auth("cancel-test")
+                            .send()
+                            .await
+                            .unwrap();
+                        if r.status() != 202 {
+                            return r;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    }
+                })
+                .await
+                .unwrap()
+            }
+        };
+        assert_eq!(poll(id.to_string()).await.status(), 409);
+        let next: Value = upload().send().await.unwrap().json().await.unwrap();
+        assert_eq!(
+            poll(next["job_id"].as_str().unwrap().into()).await.status(),
+            200
+        );
+        assert_eq!(db.get_history(2, 0, None, false).unwrap().len(), 1);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn pending_audio_retries_via_http_and_releases_wav_only_after_saved_copy() {
+    runtime(async {
+        use std::os::unix::fs::PermissionsExt;
+        let data = tempfile::tempdir().unwrap();
+        let ffmpeg = data.path().join("fake-ffmpeg");
+        // Test the durable lifecycle through HTTP, with a deterministic fake encoder.
+        std::fs::write(
+            &ffmpeg,
+            b"#!/bin/sh\nfor last do :; done\nprintf 'encoded audio' > \"$last\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&ffmpeg, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let state =
+            app_state(data.path(), ffmpeg, None, "nemo-speech".into(), "copy-test").unwrap();
+        let db = state.store.clone();
+        db.preferences(false, true, vec![]).unwrap();
+        let id = uuid::Uuid::new_v4();
+        let wav = NamedTempFile::new().unwrap();
+        std::fs::write(wav.path(), b"RIFFsynthetic").unwrap();
+        db.save_recording_draft(id, &wav, 1000, false).unwrap();
+        let id = id.to_string();
+        let attempt = db.begin_draft_attempt(&id, &json!({})).unwrap().unwrap();
+        let path = db.draft_audio_path(&id).unwrap().unwrap();
+        let h=db.checkpoint_transcript(&json!({"transcription":"Встреча","analysis_result":"","analysis_type":"Arbitrary","length_mode":"Medium"}),&[],Some((&id,&attempt)),"token",false).unwrap().unwrap();
+        db.recover_recording_drafts().unwrap();
+        assert!(path.exists());
+        let (client, url) = serve_router(app_router(state)).await;
+        let endpoint = format!("{url}/api/recording-drafts/{id}/retain");
+        assert_eq!(
+            client
+                .post(&endpoint)
+                .bearer_auth("copy-test")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            204
+        );
+        assert_eq!(db.playback(h).unwrap(), Some(b"encoded audio".to_vec()));
+        assert!(!path.exists());
+        assert!(db.list_recording_drafts().unwrap().is_empty());
+        assert_eq!(
+            client
+                .post(&endpoint)
+                .bearer_auth("copy-test")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
+        assert_eq!(db.get_history(10, 0, None, false).unwrap().len(), 1);
     });
 }

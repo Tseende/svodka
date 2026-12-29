@@ -73,7 +73,7 @@ test('result tabs render a transcript once and keep unavailable views closed', (
 });
 
 test('settings search opens the matching panel and provider, Escape cancels navigation', () => {
-    const panels = ['general', 'capture', 'connection', 'reports', 'transcription'].map(section => ({
+    const panels = ['general', 'capture', 'connection', 'reports', 'transcription', 'integrations'].map(section => ({
         id: 'settings-' + section, querySelector: () => ({ focus() {} }),
     }));
     const categories = panels.map(panel => ({
@@ -113,6 +113,8 @@ test('settings search opens the matching panel and provider, Escape cancels navi
     search('deepseek ключ');
     assert.equal(provider, 'deepseek');
     assert.equal(panels.find(p => !p.hidden).id, 'settings-connection');
+    search('MCP');
+    assert.equal(panels.find(p => !p.hidden).id, 'settings-integrations');
     search('темная');
     assert.equal(panels.find(p => !p.hidden).id, 'settings-general');
 });

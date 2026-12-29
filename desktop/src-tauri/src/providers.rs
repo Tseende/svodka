@@ -1,4 +1,5 @@
-//! Cloud text models used by the desktop application.
+//! Text models used by the desktop application.
+pub(crate) mod ollama;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -29,6 +30,8 @@ pub(crate) const ONE_ON_ONE: &str = "Сделай заметку о разгов
 #[derive(Clone, Default)]
 pub struct ProviderSettings {
     pub text_provider: String,
+    pub ollama_url: String,
+    pub ollama_model: String,
     pub openrouter_upstream: String,
     pub cleanup_model: String,
     pub route_revision: String,
@@ -96,11 +99,23 @@ pub fn valid_upstream(s: &str) -> bool {
 }
 
 pub fn resolve_route(settings: &ProviderSettings, model: &str) -> Result<TextRoute, String> {
+    if settings.text_provider == "ollama" {
+        if model != settings.ollama_model || !ollama::valid_model(model) {
+            return Err("Выберите локальную модель Ollama в настройках.".into());
+        }
+        return Ok(TextRoute {
+            provider: "ollama".into(),
+            model: model.into(),
+            endpoint: format!("{}/api/chat", ollama::base_url(&settings.ollama_url)?),
+            upstream: None,
+            revision: settings.route_revision.clone(),
+        });
+    }
     let (endpoint, key, upstream, allowed) = match settings.text_provider.as_str() {
         "deepseek" => ("https://api.deepseek.com/chat/completions", &settings.deepseek_api_key, None, DEEPSEEK_MODELS),
         "openrouter" => {
             if !valid_upstream(&settings.openrouter_upstream) {
-                return Err("Для OpenRouter выберите одного исполнителя в настройках облачных моделей.".into());
+                return Err("Для OpenRouter выберите одного исполнителя в настройках моделей.".into());
             }
             ("https://openrouter.ai/api/v1/chat/completions", &settings.openrouter_api_key,
              Some(settings.openrouter_upstream.clone()), SUPPORTED_MODELS)
@@ -143,6 +158,9 @@ async fn call(
     reasoning: Option<Value>,
 ) -> Result<Option<Response>, CallError> {
     let route = resolve_route(settings, model).map_err(CallError::Unavailable)?;
+    if route.provider == "ollama" {
+        return ollama::chat(route, messages, temperature, tokens, timeout).await;
+    }
     let direct = route.provider == "deepseek";
     let key = if direct { &settings.deepseek_api_key } else { &settings.openrouter_api_key };
     let provider = if direct { "DeepSeek" } else { "OpenRouter" };
@@ -464,7 +482,7 @@ pub async fn report(
                 break;
             }
             let prompt = format!(
-                "Уложи заметку в {} слов. Убери повторы и лишние слова. Оставь заголовки, факты и авторство реплик. Не дополняй прочитанное.\n\n{content}",
+                "Уложи заметку в {} слов. Убери повторы и лишние слова. Оставь заголовки, факты, авторство реплик и ссылки [n]. Не дополняй прочитанное.\n\n{content}",
                 500 - attempt * 100
             );
             let compression = tokio::time::timeout_at(deadline, execute(
@@ -502,7 +520,7 @@ pub async fn report(
             compressed = true;
         }
         let follow_up = format!(
-            "Допиши к заметке два списка по расшифровке. В «После встречи» перечисли согласованные действия. Если в разговоре назвали исполнителя или срок, добавь их. В «Что осталось открытым» перечисли только вопросы и решения, которые остались открыты к концу разговора. Избегай пересказа заметки. Если для списка нет пунктов, напиши «Пунктов нет». Верни только эти два раздела.\n\nЗаметка (строка JSON):\n{}",
+            "Допиши к заметке два списка по расшифровке. В «После встречи» перечисли согласованные действия. Если в разговоре назвали исполнителя или срок, добавь их. В «Что осталось открытым» перечисли только вопросы и решения, которые остались открыты к концу разговора. Если реплики пронумерованы, ставь после каждого пункта номер подтверждающей реплики в квадратных скобках. Избегай пересказа заметки. Если для списка нет пунктов, напиши «Пунктов нет». Верни только эти два раздела.\n\nЗаметка (строка JSON):\n{}",
             json!(content)
         );
         let operational = tokio::time::timeout_at(deadline, execute(
@@ -716,6 +734,7 @@ mod tests {
                 openrouter_api_key: "key".into(),
                 deepseek_api_key: "direct".into(),
                 analysis_reasoning: "high".into(),
+                ..Default::default()
             };
             let missing = ProviderSettings { text_provider: String::new(), ..settings.clone() };
             // These must fail before touching the listener; the following rejected call must still

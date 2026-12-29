@@ -4,6 +4,7 @@ function showResults() {
     callVoice.pausePlayback();
     workspace.classList.add('has-results');
     resultsSection.style.display = 'flex';
+    document.getElementById('backToQueue').hidden = !importQueue.active;
 }
 
 function hideResults() {
@@ -26,6 +27,7 @@ async function saveAnalysis(result, transcriptId = null) {
     if (!result?.analysis && !result?.transcription?.trim()) return null;
     
     const formData = new FormData();
+    if (!transcriptId && typeof meetingLibrary !== 'undefined' && meetingLibrary.folder) formData.append('folder_id', meetingLibrary.folder);
     formData.append('analysis_type', result.metadata?.analysis_type || 'Arbitrary');
     formData.append('length_mode', result.metadata?.length || lengthMode?.value || 'Medium');
     formData.append('analysis_result', result.analysis || '');
@@ -122,6 +124,12 @@ document.addEventListener('history-order', event => {
 });
 let historyDetailRequestId = null;
 
+function renderHistoryLoadStatus(message = '') {
+    const status = document.getElementById('historyLoadStatus');
+    if (!status) return;
+    status.hidden = !message;
+    document.getElementById('historyLoadMessage').textContent = message;
+}
 async function loadHistory({ append = false } = {}) {
     const historyList = document.getElementById('historyList');
     if (!historyList) return;
@@ -132,6 +140,7 @@ async function loadHistory({ append = false } = {}) {
     more.disabled = true;
     const offset = append ? historyOffset : 0;
     const params = new URLSearchParams({ limit: String(HISTORY_LIMIT), offset: String(offset) });
+    if (meetingLibrary.folder) params.set('folder_id', meetingLibrary.folder);
     if (oldestFirst) params.set('oldest', 'true');
     if (historyQuery) {
         params.set('q', historyQuery);
@@ -145,15 +154,15 @@ async function loadHistory({ append = false } = {}) {
         }
         const data = await response.json();
         if (token !== historyLoadToken) return; // a newer search superseded this one
-        if (data.status === 'success') {
-            renderHistory(data.history || [], { append });
-        }
+        if (data.status !== 'success') throw new Error('Failed to load history');
+        renderHistory(data.history || [], { append });
+        renderHistoryLoadStatus();
     } catch (error) {
         if (token === historyLoadToken) {
             console.error('Error loading history:', error);
-            if (!historyList.children.length) {
-                historyList.appendChild(historyElement('p', 'history-empty', 'Не удалось загрузить список.'));
-            }
+            renderHistoryLoadStatus(historyList.children.length
+                ? 'Не удалось обновить историю. Показан предыдущий список.'
+                : 'Не удалось загрузить историю.');
         }
     } finally {
         if (token === historyLoadToken) more.disabled = false;
@@ -211,6 +220,7 @@ async function loadTranscriptHits(query, offset = 0) {
     }
     try {
         const params = new URLSearchParams({ q: query, limit: String(TRANSCRIPT_HIT_LIMIT + 1), offset: String(offset) });
+        if (meetingLibrary.folder) params.set('folder_id', meetingLibrary.folder);
         const response = await fetch(`${API_BASE_URL}/api/history/search?${params}`);
         if (!response.ok) throw new Error('Transcript search failed');
         const data = await response.json();
@@ -262,34 +272,30 @@ async function openTranscriptHit(hit) {
     const navigation = ++transcriptNavigationToken;
     if (!await loadAnalysisDetail(hit.analysis_id) || navigation !== transcriptNavigationToken) return;
     const detail = historyDetailToken;
-    let segments;
-    if (hit.segment_idx != null) {
-        try {
-            const response = await fetch(`${API_BASE_URL}/api/history/${hit.analysis_id}/segments`);
-            if (!response.ok) throw new Error('Could not load transcript segments');
-            segments = (await response.json()).segments;
-        } catch (error) {
-            console.error('Error loading transcript segments:', error);
-        }
-    }
-    if (navigation !== transcriptNavigationToken || detail !== historyDetailToken
-        || currentAnalysisId !== hit.analysis_id || !currentTranscription) return;
+    if (currentAnalysisId !== hit.analysis_id || !currentTranscription) return;
     if (!feedVariantEls.transcription?.isConnected) {
         feedShowTranscription(feedHasTranscription ? undefined : 'Текст встречи');
     }
     resultTab('transcript').hidden = false;
     selectResultView('transcript');
-    const text = feedVariantEls.transcription?.querySelector('.transcription-text');
+    // Use the editor's segment load. A second request can replace the selected
+    // turn or switch an untimed search result back to the timed view.
+    const message = feedVariantEls.transcription;
+    await message?.reviewReady;
+    if (navigation !== transcriptNavigationToken || detail !== historyDetailToken
+        || !message?.isConnected || message !== feedVariantEls.transcription
+        || feedEl.dataset.view !== 'transcript') return;
+    const text = message.querySelector('.transcription-text');
     if (!text) return;
-    if (segments?.length) feedShowTimedTranscript(text, segments);
-    else if (text.dataset.timed === 'true') {
+    if ((hit.segment_idx != null) !== (text.dataset.timed === 'true')) {
         text.closest('.transcription-wrap')?.querySelector('.transcription-view-toggle')?.click();
     }
     if (text.classList.contains('is-collapsed')) text.closest('.transcription-wrap')?.querySelector('.msg-more')?.click();
     const turn = hit.segment_idx == null ? null : text.querySelector(`[data-segment-index="${Number(hit.segment_idx)}"]`);
     requestAnimationFrame(() => {
         const target = turn || text;
-        if (!target.isConnected || navigation !== transcriptNavigationToken || detail !== historyDetailToken) return;
+        if (!target.isConnected || navigation !== transcriptNavigationToken || detail !== historyDetailToken
+            || feedEl.dataset.view !== 'transcript') return;
         target.scrollIntoView({ behavior: 'smooth', block: turn ? 'center' : 'start' });
         if (turn) {
             turn.focus({ preventScroll: true });
@@ -297,6 +303,7 @@ async function openTranscriptHit(hit) {
             setTimeout(() => turn.classList.remove('is-hit'), 2400);
         }
     });
+    return turn;
 }
 
 function historyElement(tag, className, text) {
@@ -309,7 +316,13 @@ function historyElement(tag, className, text) {
 function renderHistoryEmpty(historyList) {
     historyList.appendChild(historyElement('p', 'history-empty', historyQuery
         ? 'В названиях и отчётах совпадений нет.'
-        : 'Здесь появятся сохранённые встречи.'));
+        : meetingLibrary.folder ? 'В папке пока нет встреч.' : 'Здесь появятся сохранённые встречи.'));
+    if (!historyQuery && meetingLibrary.folder) {
+        const all = historyElement('button', 'btn btn-quiet btn-small', 'Показать все встречи');
+        all.type = 'button';
+        all.onclick = () => meetingLibrary.showAll();
+        historyList.appendChild(all);
+    }
 }
 
 function syncRecentSelection() {
@@ -326,7 +339,10 @@ function buildHistoryRow(item) {
     const row = historyElement('div', 'history-row');
     const titleInfo = HistoryUtils.deriveTitle(item);
 
-    const main = historyElement('button', 'history-main', titleInfo.text);
+    const main = historyElement('button', 'history-main');
+    main.append(historyElement('span','history-title',titleInfo.text));
+    const timestamp = HistoryUtils.formatDateTime(item.timestamp);
+    if (timestamp) main.append(historyElement('span','history-time',timestamp));
     main.type = 'button';
     main.title = titleInfo.text;
     main.dataset.analysisId = item.id;
@@ -337,15 +353,16 @@ function buildHistoryRow(item) {
     const rename = historyElement('button', 'icon-button icon-button-small');
     rename.type = 'button';
     rename.title = 'Переименовать';
-    rename.setAttribute('aria-label', 'Переименовать анализ');
+    rename.setAttribute('aria-label', 'Переименовать встречу');
     rename.appendChild(appIcon('i-pencil'));
     rename.addEventListener('click', () => startHistoryRename(row, item));
     const remove = historyElement('button', 'icon-button icon-button-small icon-button-danger');
     remove.type = 'button';
     remove.title = 'Удалить';
-    remove.setAttribute('aria-label', 'Удалить анализ');
+    remove.setAttribute('aria-label', 'Удалить встречу');
     remove.appendChild(appIcon('i-trash'));
     remove.addEventListener('click', () => deleteAnalysis(item.id));
+    meetingLibrary.addMove(actions,item);
     actions.append(rename, remove);
     row.appendChild(actions);
     return row;
@@ -387,7 +404,7 @@ async function renameAnalysis(analysisId, title) {
         body: JSON.stringify({ title }),
     });
     if (!response.ok) {
-        throw new Error('Не удалось переименовать анализ');
+        throw new Error('Не удалось переименовать встречу');
     }
     const data = await response.json();
     if (analysisId === currentAnalysisId) {
@@ -397,7 +414,10 @@ async function renameAnalysis(analysisId, title) {
     if (data.title) {
         const recent = Array.from(document.querySelectorAll('.history-main'))
             .find(button => button.dataset.analysisId === String(analysisId));
-        if (recent) recent.textContent = recent.title = data.title;
+        if (recent) {
+            recent.title = data.title;
+            recent.querySelector('.history-title').textContent = data.title;
+        }
     }
     if (historyQuery) void loadHistory();
     return data.title || null;
@@ -433,18 +453,19 @@ function attachTitleEditor(input, { initial, onSave, onDone }) {
 function startHistoryRename(row, item) {
     const titleEl = row.querySelector('.history-main');
     if (!titleEl) return;
-    const initial = titleEl.textContent;
+    const initial = titleEl.querySelector('.history-title')?.textContent || titleEl.title;
     const input = historyElement('input', 'history-title-input');
     input.type = 'text';
     input.maxLength = 200;
     input.value = initial;
-    input.setAttribute('aria-label', 'Название анализа');
+    input.setAttribute('aria-label', 'Название встречи');
     titleEl.replaceWith(input);
     attachTitleEditor(input, {
         initial,
         onSave: async value => {
             item.title = await renameAnalysis(item.id, value);
-            titleEl.textContent = titleEl.title = HistoryUtils.deriveTitle(item).text;
+            titleEl.title = HistoryUtils.deriveTitle(item).text;
+            titleEl.querySelector('.history-title').textContent = titleEl.title;
         },
         onDone: () => {
             const restoreFocus = document.activeElement === input;
@@ -471,6 +492,7 @@ function updateResultTitle() {
         heading.textContent = currentAnalysis ? 'Готовый отчёт' : currentTranscription ? 'Расшифровка готова' : 'Идёт анализ…';
         button?.classList.add('is-hidden');
     }
+    heading.title = heading.textContent;
 }
 
 function startResultRename() {
@@ -482,7 +504,7 @@ function startResultRename() {
     input.type = 'text';
     input.maxLength = 200;
     input.value = initial;
-    input.setAttribute('aria-label', 'Название анализа');
+    input.setAttribute('aria-label', 'Название встречи');
     heading.textContent = '';
     heading.appendChild(input);
     attachTitleEditor(input, {
@@ -507,6 +529,10 @@ function startResultRename() {
             timer = setTimeout(() => void loadHistory(), 250);
         }
     });
+    document.getElementById('retryHistory')?.addEventListener('click', () => {
+        if (typeof serviceReady !== 'undefined' && !serviceReady) void checkLocalService();
+        else void loadHistory();
+    });
     document.getElementById('historyMoreBtn').addEventListener('click', () => void loadHistory({ append: true }));
     document.getElementById('renameResultBtn').addEventListener('click', startResultRename);
 })();
@@ -527,6 +553,7 @@ async function loadAnalysisDetail(analysisId, force = false) {
         const data = await response.json();
         if (token !== historyDetailToken || transcriptInProgress()) return;
         if (data.status === 'success' && data.analysis) {
+            const file = analysisId === currentAnalysisId && typeof meetingPlayer !== 'undefined' ? meetingPlayer.file : null;
             if (analysisId !== currentAnalysisId) clearChatDraft();
             currentAnalysis = data.analysis.analysis_result;
             currentTranscription = data.analysis.transcription;
@@ -551,6 +578,7 @@ async function loadAnalysisDetail(analysisId, force = false) {
             ].filter(Boolean).join(' · ');
             if (!currentAnalysis && currentTranscription) {
                 feedReset();
+                meetingPlayer.restore(analysisId,file || importQueue.fileFor(analysisId),data.analysis.playback);
                 showResults();
                 feedUser(data.analysis.original_filename || 'Расшифровка', HistoryUtils.formatDateTime(data.analysis.timestamp));
                 renderStandaloneTranscript({
@@ -577,6 +605,7 @@ async function loadAnalysisDetail(analysisId, force = false) {
                 subtitleTiming: hasAudioSource ? record.subtitle_timing : 'unavailable',
                 sourceLabel: data.analysis.original_filename || 'Текст встречи',
                 sourceSub,
+                file,
             });
             showResults();
             setVariantActionsEnabled(true);
@@ -588,18 +617,19 @@ async function loadAnalysisDetail(analysisId, force = false) {
     } catch (error) {
         if (token !== historyDetailToken) return;
         console.error('Error loading analysis detail:', error);
-        showError('Ошибка загрузки анализа');
+        showError('Не удалось открыть встречу.');
     }
 }
 
 async function deleteAnalysis(analysisId) {
-    if (!confirm('Удалить эту запись истории, её текст, отчёт, варианты и чат? Связанный черновик с локальной копией аудио также будет удалён. Экспортированные файлы останутся.')) return;
+    if (!confirm('Удалить встречу, её текст, отчёт, варианты и чат? Локальная копия аудио и связанный черновик также будут удалены. Экспортированные файлы останутся.')) return;
 
     try {
         const response = await fetch(`${API_BASE_URL}/api/history/${analysisId}`, {
             method: 'DELETE'
         });
         if (response.ok) {
+            importQueue.forget(analysisId);
             if (recoveryDrafts.some(d => d.history_id === analysisId && d.id === callRecordingId)) forgetDeletedCapture();
             if (analysisId === historyDetailRequestId) historyDetailToken += 1;
             if (analysisId === currentAnalysisId) {
@@ -612,10 +642,10 @@ async function deleteAnalysis(analysisId) {
             void loadRecoveryDrafts();
             void loadHistory();
         } else {
-            showError('Не удалось удалить анализ из истории.');
+            showError('Не удалось удалить встречу из истории.');
         }
     } catch (error) {
         console.error('Error deleting analysis:', error);
-        showError('Не удалось удалить анализ из истории.');
+        showError('Не удалось удалить встречу из истории.');
     }
 }

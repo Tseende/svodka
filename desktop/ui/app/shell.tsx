@@ -12,8 +12,8 @@ type DesktopWindow = Window & {
   __openSpeekInvoke?: typeof invoke;
   __openSpeekReportTemplatesChanged?: () => Promise<void>;
 };
-const scripts = ['preferences-migration.js','history-utils.js','spring.js','vendor/marked.umd.js', ...['icons','markdown','nav','theme','analysis-preferences','selects','input-tabs','call-participants','files','prefs','voice-ribbon','meeting-player','chat','feed','chat-reply','recovery','results','settings','report-templates','call-voice'].map(x => `modules/${x}.js`), 'native.js', 'app.js', 'updates.js'];
-const settingsScripts = ['preferences-migration.js', 'spring.js', 'vendor/marked.umd.js', ...['icons','markdown','theme','settings-switch','analysis-preferences','selects','prefs','settings','report-templates'].map(x => `modules/${x}.js`), 'settings-window.js', 'modules/native-settings.js'];
+const scripts = ['preferences-migration.js','history-utils.js','spring.js','vendor/marked.umd.js', ...['icons','markdown','nav','theme','analysis-preferences','selects','input-tabs','call-participants','files','library','queue','review','prefs','voice-ribbon','meeting-player','chat','feed','chat-reply','recovery','results','settings','report-templates','call-voice'].map(x => `modules/${x}.js`), 'native.js', 'app.js', 'updates.js'];
+const settingsScripts = ['preferences-migration.js', 'spring.js', 'vendor/marked.umd.js', ...['icons','markdown','theme','settings-switch','analysis-preferences','selects','prefs','settings','report-templates'].map(x => `modules/${x}.js`), 'settings-window.js', 'modules/native-settings.js','modules/library.js'];
 let started = false;
 const loadedScripts = new Set<string>();
 function publishHistoryQuery(query: string, immediate: boolean) {
@@ -25,6 +25,7 @@ export function Desktop({ html, settingsWindow = false }: { html: string; settin
   const [ready, setReady] = useState(false);
   const [historySearch, setHistorySearch] = useState<{
     mount: HTMLElement;
+    wordmark: HTMLElement;
     region: HTMLElement;
   } | null>(null);
   // Preserve the DOM nodes populated by the scripts and used as portal targets.
@@ -73,26 +74,27 @@ export function Desktop({ html, settingsWindow = false }: { html: string; settin
       window.dispatchEvent(new Event('load'));
       const mount = document.getElementById('historyCommandMount');
       const region = document.getElementById('recentTranscripts');
-      if (mount && region) setHistorySearch({ mount, region });
+      const wordmark = document.getElementById('wordmarkMount');
+      if (mount && region && wordmark) setHistorySearch({ mount, region, wordmark });
       setReady(true);
     })().catch(e => { started = false; initialized.current = false; setError(String(e)); });
   }, [attempt, settingsWindow]);
   return <>{error && <p role="alert">Не удалось запустить svodka: {error} <button type="button" onClick={() => { setError(''); setAttempt(n => n + 1); }}>Повторить</button></p>}<div dangerouslySetInnerHTML={markup} />
     {!settingsWindow && ready && <Onboarding />}
+    {historySearch && createPortal(<SvodkaWordmark />, historySearch.wordmark)}
     {historySearch && createPortal(
       <>
-        <SvodkaWordmark />
-        <button type="button" className="icon-button history-order" aria-label="Сначала старые" title="Сначала старые"
+        <CommandButton header={historySearch.mount} region={historySearch.region} onQueryChange={publishHistoryQuery} />
+        <button type="button" className="icon-button history-order" aria-label="Сначала старые встречи" title="Сначала старые встречи"
           onClick={event => {
             const button = event.currentTarget;
             const oldest = button.classList.toggle('oldest');
-            button.title = oldest ? 'Сначала новые' : 'Сначала старые';
+            button.title = oldest ? 'Сначала новые встречи' : 'Сначала старые встречи';
             button.setAttribute('aria-label', button.title);
             document.dispatchEvent(new CustomEvent('history-order', { detail: { oldest } }));
           }}>
           <svg className="icon" aria-hidden="true"><use href="#i-sort" /></svg>
         </button>
-        <CommandButton header={historySearch.mount} region={historySearch.region} onQueryChange={publishHistoryQuery} />
       </>,
       historySearch.mount,
     )}

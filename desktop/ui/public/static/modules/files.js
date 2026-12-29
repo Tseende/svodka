@@ -1,19 +1,17 @@
 // ===== files — функции 1008–1103, 1103–1125, 1249 (строки исходника) =====
 function handleFileSelect(event) {
-    const file = event.target.files[0];
+    const files = Array.from(event.target.files);
     event.target.value = '';
-    if (!file) return;
-    hideError();
-    showSelectedFile(file);
+    importQueue.select(files);
 }
 
 function showSelectedFile(file) {
     selectedUploadFile = file;
     if (file) {
-        fileInfo.textContent = `Выбран: ${file.name} (${formatBytes(file.size)})`;
+        fileInfo.textContent = `${file.name} (${formatBytes(file.size)})`;
         setInputMode('upload');
     } else {
-        fileInfo.textContent = 'Файл не выбран';
+        fileInfo.textContent = '';
         updatePrimaryActionState();
     }
 }
@@ -52,20 +50,12 @@ function initFileDropZone() {
         event.preventDefault();
         setDragState(false);
 
-        const file = event.dataTransfer.files[0];
-        if (!file) {
+        const files = Array.from(event.dataTransfer.files);
+        if (files.length === 1 && !DROPPABLE_EXTENSIONS.some(ext => files[0].name.toLowerCase().endsWith(ext))) {
+            showError('Выберите аудио, видео или текстовый файл.');
             return;
         }
-
-        const dot = file.name.lastIndexOf('.');
-        const extension = dot > 0 ? file.name.slice(dot).toLowerCase() : '';
-        if (!DROPPABLE_EXTENSIONS.includes(extension)) {
-            showError(`Формат ${extension || 'файла'} не поддерживается. Допустимы: ${DROPPABLE_EXTENSIONS.join(', ')}`);
-            return;
-        }
-
-        hideError();
-        showSelectedFile(file);
+        importQueue.select(files);
     });
 }
 

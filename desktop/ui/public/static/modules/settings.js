@@ -57,6 +57,12 @@ function modelIcon(model) {
 function fillModelSelect(el, models, selected) {
     if (!el) return;
     el.innerHTML = '';
+    if (!selected) {
+        const placeholder = document.createElement('option');
+        placeholder.value = '';
+        placeholder.textContent = 'Выберите модель';
+        el.appendChild(placeholder);
+    }
     for (const m of models || []) {
         const opt = document.createElement('option');
         opt.value = m;
@@ -93,7 +99,7 @@ const KEY_PROVIDERS = {
 };
 const settingsGroups = {
     models: {
-        fields: { text_provider: 'textProvider', openrouter_upstream: 'openrouterUpstream', analysis_model: 'modelAnalysis', chat_model: 'modelChat', analysis_reasoning: 'modelReasoning' },
+        fields: { text_provider: 'textProvider', ollama_url: 'ollamaUrl', ollama_model: 'ollamaModel', openrouter_upstream: 'openrouterUpstream', analysis_model: 'modelAnalysis', chat_model: 'modelChat', analysis_reasoning: 'modelReasoning' },
         button: 'saveModelsBtn',
         hint: 'modelsHint',
         section: 'providerModels',
@@ -111,7 +117,7 @@ const settingsGroups = {
         section: 'providerCleanup',
     },
     transcription: {
-        fields: { transcription_mode: 'transcriptionMode' },
+        fields: { transcription_mode: 'transcriptionMode', local_asr: 'localAsr', tinyasr_language: 'tinyAsrLanguage' },
         button: 'saveTranscriptionBtn',
         hint: 'transcriptionSettingsHint',
         section: 'settings-transcription',
@@ -127,6 +133,11 @@ let settingsDirtyReported = false;
 function setSettingsDirty(section, dirty) {
     const marker = document.querySelector(`[data-settings-panel="settings-${section}"] .settings-dirty`);
     marker.hidden = !dirty;
+    const compactOption = Array.from(document.getElementById('compactSettingsNav')?.options || []).find(option => option.value === 'settings-' + section);
+    if (compactOption) {
+        const name = marker.parentElement.textContent.trim();
+        compactOption.textContent = dirty ? name + ' · не сохранено' : name;
+    }
     const anyDirty = Boolean(document.querySelector('.settings-dirty:not([hidden])'));
     if (anyDirty === settingsDirtyReported) return;
     settingsDirtyReported = anyDirty;
@@ -142,7 +153,12 @@ function setSettingsFeedback(id, message, error = false) {
 
 function settingChanges(group) {
     const entries = Object.entries(settingsGroups[group].fields);
+    const provider = document.getElementById('textProvider').value;
     return Object.fromEntries(entries.flatMap(([key, id]) => {
+        if (group === 'models' && key !== 'text_provider') {
+            if (!provider || key.startsWith('ollama_') !== (provider === 'ollama')) return [];
+            if (key === 'openrouter_upstream' && provider !== 'openrouter') return [];
+        }
         const field = document.getElementById(id);
         const value = field.type === 'checkbox' ? field.checked : field.value;
         return savedValues.has(id) && savedValues.get(id) !== value ? [[key, value]] : [];
@@ -158,15 +174,25 @@ function syncSettingsActions() {
         const changes = settingChanges(group);
         const dirty = Object.keys(changes).length > 0;
         document.getElementById(button).disabled = savingSettings || !(dirty && (connectionSettings || changes.transcription_mode))
-            || document.getElementById(section).hidden;
+            || document.getElementById(section).hidden
+            || (group === 'models' && document.getElementById('textProvider').value === 'ollama'
+                && !verifiedOllamaModels.has(document.getElementById('ollamaModel').value));
         if (group === 'transcription') setSettingsDirty(group, dirty);
         else connectionDirty ||= dirty;
     }
+    const options = document.getElementById('modelOptions');
+    const changed = id => savedValues.has(id) && savedValues.get(id) !== document.getElementById(id).value;
+    options.toggleAttribute('data-pending', !options.hidden && ['modelChat', 'modelReasoning'].some(changed));
+    document.getElementById('apiKeysDisclosure').toggleAttribute('data-pending', keyDrafts.size > 0);
+    const processing = document.getElementById('processingOptions');
+    processing.hidden = ['providerWhisper', 'providerCleanup'].every(id => document.getElementById(id).hidden);
+    processing.toggleAttribute('data-pending', ['whisper','cleanup'].some(group => Object.keys(settingChanges(group)).length));
     setSettingsDirty('connection', connectionDirty);
 }
 
 // Credentials and consent to use a particular route are separate.
 function activeTextProvider(settings) {
+    if (settings?.text_provider === 'ollama') return 'ollama';
     return Object.hasOwn(KEY_PROVIDERS, settings?.text_provider) ? settings.text_provider : '';
 }
 
@@ -176,7 +202,17 @@ function modelChoices(s, provider) {
 
 function syncRouteDraft() {
     const provider = document.getElementById('textProvider').value;
+    const local = provider === 'ollama';
+    document.getElementById('modelOptions').hidden = local || !provider;
     document.getElementById('upstreamField').hidden = provider !== 'openrouter';
+    document.getElementById('ollamaAddressField').hidden = !local;
+    document.getElementById('ollamaModelField').hidden = !local;
+    for (const id of ['modelAnalysisField', 'modelChatField', 'modelReasoningField']) {
+        document.getElementById(id).hidden = local || !provider;
+    }
+    const keyLink = document.getElementById('modelRouteKeyBtn');
+    if (keyLink) keyLink.hidden = !Object.hasOwn(KEY_PROVIDERS,provider) || Boolean(connectionSettings?.[provider+'_configured']);
+    if (local) return;
     const choices = modelChoices(connectionSettings, provider);
     for (const id of ['modelAnalysis', 'modelChat']) {
         const el = document.getElementById(id);
@@ -184,18 +220,73 @@ function syncRouteDraft() {
         const saved = savedValues.get(id);
         const selected = choices.includes(previous) ? previous : choices.includes(saved) ? saved : '';
         fillModelSelect(el, choices, selected);
-        if (!selected) {
-            const placeholder = document.createElement('option');
-            placeholder.value = '';
-            placeholder.textContent = 'Выберите модель';
-            el.prepend(placeholder);
-            el.value = '';
-        }
+        if (!selected) el.value = '';
         if (!provider) {
             fillModelSelect(el, saved ? [saved] : [], saved);
         }
         el.disabled = !provider;
         renderCustomSelectOptions(el);
+    }
+    const reuse = document.getElementById('reuseAnalysisModel');
+    if (reuse) reuse.disabled = !document.getElementById('modelAnalysis').value;
+}
+
+let ollamaRequest = 0;
+let verifiedOllamaModels = new Set();
+
+function setOllamaOptions(models, selected) {
+    const picker = document.getElementById('ollamaModel');
+    picker.replaceChildren(new Option('Выберите модель', ''), ...models.map(name => new Option(name, name)));
+    // Checking availability must not change the saved choice or mark the form dirty.
+    if (selected && !models.includes(selected)) {
+        const missing = new Option(selected + ' · недоступна', selected);
+        missing.disabled = true;
+        picker.appendChild(missing);
+    }
+    picker.value = selected;
+    picker.disabled = !models.length;
+    renderCustomSelectOptions(picker);
+}
+
+function resetOllama(saved = '') {
+    ollamaRequest++;
+    verifiedOllamaModels.clear();
+    document.getElementById('checkOllama').disabled = false;
+    setOllamaOptions(saved ? [saved] : [], saved);
+    setSettingsFeedback('ollamaStatus', saved ? 'Сохранённая модель. Нажмите «Проверить», чтобы обновить список.' : 'Запустите Ollama и нажмите «Проверить».');
+}
+
+async function checkOllama() {
+    const request = ++ollamaRequest;
+    const url = document.getElementById('ollamaUrl').value.trim();
+    const picker = document.getElementById('ollamaModel');
+    const selected = picker.value;
+    const button = document.getElementById('checkOllama');
+    button.disabled = true;
+    verifiedOllamaModels.clear();
+    syncSettingsActions();
+    setSettingsFeedback('ollamaStatus', 'Проверяем подключение…');
+    try {
+        const response = await fetch(API_BASE_URL + '/api/ollama/models', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }),
+        });
+        const data = await response.json();
+        if (request !== ollamaRequest) return;
+        if (!response.ok || !Array.isArray(data.models)) throw new Error(data.detail || 'Не удалось получить модели Ollama.');
+        const models = data.models;
+        const missing = selected && !models.includes(selected);
+        setOllamaOptions(models, selected || (models.length === 1 ? models[0] : ''));
+        verifiedOllamaModels = new Set(models);
+        setSettingsFeedback('ollamaStatus', !models.length ? 'Ollama доступна. Скачайте текстовую модель в Ollama и повторите проверку.'
+            : missing ? 'Сохранённая модель недоступна. Выберите другую.'
+            : 'Ollama доступна. Текст обрабатывается на этом компьютере.', Boolean(missing));
+    } catch (error) {
+        if (request === ollamaRequest) setSettingsFeedback('ollamaStatus', error.message, true);
+    } finally {
+        if (request === ollamaRequest) {
+            button.disabled = false;
+            syncSettingsActions();
+        }
     }
 }
 
@@ -211,10 +302,10 @@ function renderConnectionRouting() {
 
     const provider = activeTextProvider(connectionSettings);
     document.getElementById('textProviderRoute').textContent = provider
-        ? [KEY_PROVIDERS[provider].name, provider === 'openrouter' ? connectionSettings.openrouter_upstream : '', connectionSettings.analysis_model, connectionSettings.analysis_route ? '' : 'маршрут не готов'].filter(Boolean).join(' · ')
+        ? [provider === 'ollama' ? 'Ollama (локально)' : KEY_PROVIDERS[provider].name, provider === 'openrouter' ? connectionSettings.openrouter_upstream : '', connectionSettings.analysis_model, connectionSettings.analysis_route ? '' : 'маршрут не готов'].filter(Boolean).join(' · ')
         : 'Не выбран. Текст не отправляется.';
 
-    let transcriptionRoute = 'Локально · GigaAM';
+    let transcriptionRoute = connectionSettings.local_asr === 'tinyasr' ? 'Локально · TinyASR' : 'Локально · GigaAM';
     if (savedValues.get('transcriptionMode') === CLOUD_TRANSCRIPTION_MODE) {
         transcriptionRoute = connectionSettings.openrouter_configured
             ? 'OpenRouter · Whisper'
@@ -295,8 +386,17 @@ function renderSettings(s, applied = {}) {
         if (!dirty) el.value = value;
         if (el.tagName === 'SELECT') syncCustomSelect(el);
     }
-    const routeProvider = document.getElementById('textProvider').value;
-    document.getElementById('upstreamField').hidden = routeProvider !== 'openrouter';
+    const address = document.getElementById('ollamaUrl');
+    const localModel = document.getElementById('ollamaModel');
+    if (!savedValues.has(address.id) || applied.text_provider !== undefined || applied.ollama_url !== undefined || applied.ollama_model !== undefined) {
+        const url = s.ollama_url || 'http://127.0.0.1:11434';
+        if (address.value !== url || localModel.value !== (s.ollama_model || '')) {
+            address.value = url;
+            resetOllama(s.ollama_model);
+        }
+        savedValues.set(address.id, url);
+        savedValues.set(localModel.id, s.ollama_model || '');
+    }
     cleanup.disabled = !s.analysis_route;
     document.getElementById('providerCleanup').hidden = cleanup.disabled;
     // A provider change is not consent for the new destination; require another cleanup opt-in.
@@ -308,6 +408,14 @@ function renderSettings(s, applied = {}) {
         const enabled = !cleanup.disabled && localStorage.getItem(CALL_CLEANUP_STORAGE_KEY) === 'true';
         setCleanupChecked(enabled, false);
         savedValues.set(cleanup.id, enabled);
+    }
+    for (const [key, id, fallback] of [['local_asr', 'localAsr', 'gigaam'], ['tinyasr_language', 'tinyAsrLanguage', 'ru']]) {
+        const el = document.getElementById(id);
+        const dirty = savedValues.has(id) && el.value !== savedValues.get(id) && el.value !== applied[key];
+        const selected = s[key] || fallback;
+        savedValues.set(id, selected);
+        if (!dirty) el.value = selected;
+        syncCustomSelect(el);
     }
     const cloud = transcriptionModeSelect.querySelector('option[value="cloud"]');
     cloud.disabled = cloud.hidden = !s.openrouter_configured;
@@ -378,7 +486,7 @@ async function loadSettings() {
         retry.hidden = loadError.hidden = false;
         setSettingsFeedback('connectionLoadError', 'Нет связи с локальным сервисом.', true);
         for (const { hint } of Object.values(settingsGroups)) {
-            setSettingsFeedback(hint, 'Не удалось загрузить настройки. Повторите загрузку в разделе «Облачные модели».', true);
+            setSettingsFeedback(hint, 'Не удалось загрузить настройки. Повторите загрузку в разделе «Модели ИИ».', true);
         }
     }
 }
@@ -431,9 +539,19 @@ async function saveSettingGroup(group) {
     if (savingSettings || !Object.keys(changes).length || (!connectionSettings && !changes.transcription_mode)) return;
     const { hint } = settingsGroups[group];
     const { transcription_mode: mode, cleanup_transcript: correct, ...settings } = changes;
-    if (group === 'models' && document.getElementById('textProvider').value) {
+    const provider = document.getElementById('textProvider').value;
+    if (group === 'models' && provider === 'ollama') {
+        if (!verifiedOllamaModels.has(document.getElementById('ollamaModel').value)) {
+            setSettingsFeedback(hint, 'Проверьте подключение и выберите локальную модель.', true);
+            return;
+        }
+        settings.text_provider = provider;
+        settings.ollama_url = document.getElementById('ollamaUrl').value;
+        settings.ollama_model = document.getElementById('ollamaModel').value;
+    } else if (group === 'models' && provider) {
         if (!document.getElementById('modelAnalysis').value || !document.getElementById('modelChat').value) {
-            setSettingsFeedback(hint, 'Выберите обе модели для этого подключения.', true);
+            if (!document.getElementById('modelChat').value) document.getElementById('modelOptions').open = true;
+            setSettingsFeedback(hint, 'Выберите модель анализа, затем модель чата или нажмите «Использовать модель анализа».', true);
             return;
         }
     }
@@ -465,21 +583,39 @@ async function openProviderPage(url) {
     await window.__openSpeekInvoke('open_external', { url });
 }
 
+// A search result or direct connection link can point into nested disclosures.
+function revealSettingsTarget(target) {
+    for (let d = target?.parentElement?.closest('details'); d; d = d.parentElement?.closest('details')) d.open = true;
+}
+
 function initSettingsWorkspace() {
     const view = document.querySelector('.settings-view');
     const categories = [...view.querySelectorAll('[data-settings-panel]')];
     const panels = [...view.querySelectorAll('.settings-panel')];
 
+    const compactNav = document.getElementById('compactSettingsNav');
+    if (compactNav) {
+        for (const category of categories) {
+            compactNav.add(new Option(category.textContent.trim(), category.dataset.settingsPanel));
+        }
+        compactNav.value = categories.find(item => item.hasAttribute('aria-current')).dataset.settingsPanel;
+        compactNav.addEventListener('change', () => categories.find(item => item.dataset.settingsPanel === compactNav.value)?.click());
+    }
     const search = document.getElementById('settingsSearch');
     const matches = document.getElementById('settingsMatches');
     const topics = [
         ['capture', 'Папка для записей', 'путь аудио сохранение', 'chooseRecordingFolder'],
-        ['capture', 'Диктовка и сочетание клавиш', 'горячие клавиши шорткат', 'nativeShortcutLabel'],
+        ['capture', 'Диктовка и сочетание клавиш', 'горячие клавиши шорткат', 'nativeShortcut'],
         ['capture', 'Вставка в активное поле', 'буфер обмена', 'nativeAutoPaste'],
-        ['transcription', 'Распознавание речи', 'расшифровка локально облако GigaAM Whisper', 'transcriptionModeTitle'],
-        ['connection', 'Подключение провайдера', 'API ключ OpenRouter DeepSeek облачные модели', 'providerKeyLabel'],
-        ['connection', 'Модели отчётов и чата', 'отчеты ИИ', 'providerModelsTitle'],
-        ['connection', 'Облачная правка текста', 'исправлять расшифровку', 'providerCleanup'],
+        ['transcription', 'Хранить аудио встреч', 'история прослушивание реплик', 'keepPlayback'],
+        ['integrations', 'Доступ для ИИ-агентов', 'локальный MCP Codex Claude Code Hermes папки настройки доступа интеграции', 'enableMcp'],
+        ['transcription', 'Распознавание речи', 'расшифровка локально облако GigaAM TinyASR Telegram Whisper', 'transcriptionModeTitle'],
+        ['connection', 'Подключение провайдера', 'API ключ OpenRouter DeepSeek облачные модели', 'keyProviderButton'],
+        ['connection', 'Модели отчётов и чата', 'отчеты ИИ Ollama олама оллама локальные модели', 'providerModelsTitle'],
+        ['connection', 'Чат и глубина анализа', 'рассуждения размышления модель чата', 'modelChatButton'],
+        ['connection', 'Куда уходят данные сейчас', 'получатель маршрут конфиденциальность', 'connectionRouting'],
+        ['connection', 'Облачная расшифровка', 'Whisper модель аудио', 'modelTranscriptionButton'],
+        ['connection', 'Правка текста', 'исправлять расшифровку', 'callTranscriptCleanup'],
         ['reports', 'Шаблоны отчётов', 'редактор анализ', 'settings-reports-title'],
         ['reports', 'Настройки анализа', 'длина объём', 'reportDefaultsTitle'],
         ['general', 'Тема оформления', 'светлая тёмная системная', 'settings-theme-title'],
@@ -505,14 +641,23 @@ function initSettingsWorkspace() {
             button.textContent = title;
             button.onclick = () => {
                 category.click();
-                if (section === 'connection') {
+                if (targetId === 'keyProviderButton') {
                     const provider = query.includes('deepseek') ? 'deepseek'
                         : query.includes('openrouter') ? 'openrouter'
                         : activeTextProvider(connectionSettings);
                     if (provider) selectKeyProvider(provider);
                 }
-                const target = document.getElementById(targetId);
+                if (targetId === 'modelTranscriptionButton' && connectionSettings?.openrouter_configured) selectKeyProvider('openrouter');
+                let target = document.getElementById(targetId);
+                if (target?.closest('[hidden]')) {
+                    const fallback = targetId === 'modelTranscriptionButton' ? 'keyProviderButton' : 'textProviderButton';
+                    target = document.getElementById(fallback);
+                }
+                if (target?.tagName === 'DETAILS') target = target.querySelector('summary');
+                if (target) revealSettingsTarget(target);
                 if (target?.getClientRects().length) {
+                    if (!target.matches('input, button, select, summary, [tabindex]')) target.tabIndex = -1;
+                    target.focus({preventScroll:true});
                     target.scrollIntoView({ block: 'center' });
                     if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
                         (target.closest('.settings-row, .settings-field') || target).animate(
@@ -536,6 +681,7 @@ function initSettingsWorkspace() {
         category.addEventListener('click', () => {
             clearSearch();
             const id = category.dataset.settingsPanel;
+            if (compactNav) compactNav.value = id;
             for (const panel of panels) panel.hidden = panel.id !== id;
             for (const item of categories) {
                 if (item === category) item.setAttribute('aria-current', 'true');

@@ -8,7 +8,6 @@ const PRESS = { stiffness: 520, damping: 34, mass: 0.6 };
 const OPEN = { type: 'spring', stiffness: 300, damping: 28 } as const;
 const SWAP = { duration: 0.18, ease: [0.23, 1, 0.32, 1] } as const;
 const INSTANT = { duration: 0 };
-const EMPTY_SEARCH_TIMEOUT_MS = 5_000;
 
 type Props = {
   header: HTMLElement;
@@ -23,7 +22,6 @@ function SearchIcon() {
 export default function CommandButton({ header, region, onQueryChange }: Props) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const [composing, setComposing] = useState(false);
   const [mac, setMac] = useState(false);
   const [held, setHeld] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -46,20 +44,11 @@ export default function CommandButton({ header, region, onQueryChange }: Props) 
   const close = useCallback((returnFocus: boolean) => {
     restoreFocus.current = returnFocus;
     setOpen(false);
-    setComposing(false);
     if (query) {
       setQuery('');
       onQueryChange('', true);
     }
   }, [query, onQueryChange]);
-
-  useEffect(() => {
-    if (!open || query || composing) return;
-    const timeout = window.setTimeout(() => {
-      close(input.current?.parentElement?.contains(document.activeElement) ?? false);
-    }, EMPTY_SEARCH_TIMEOUT_MS);
-    return () => window.clearTimeout(timeout);
-  }, [open, query, composing, close]);
 
   useEffect(() => {
     const containsTarget = (target: EventTarget | null) =>
@@ -133,18 +122,19 @@ export default function CommandButton({ header, region, onQueryChange }: Props) 
       data-held={held || undefined}
       layout
       transition={{ layout: reducedMotion ? INSTANT : OPEN }}
-      style={{ scale, width: open ? '100%' : 36 }}
+      style={{ scale }}
     >
       <motion.button
         ref={trigger}
         type="button"
         id="historySearchToggle"
         className="history-command-trigger"
-        title={`Поиск по истории (${mac ? '⌘K' : 'Ctrl+K'})`}
-        aria-label="Поиск по истории"
+        title={`Поиск по встречам (${mac ? '⌘K' : 'Ctrl+K'})`}
+        aria-label="Поиск по встречам"
         aria-keyshortcuts={mac ? 'Meta+K' : 'Control+K'}
         aria-expanded={open}
         aria-controls="historyCommandField"
+        aria-hidden={open}
         inert={open}
         initial={false}
         animate={layer(!open)}
@@ -155,21 +145,21 @@ export default function CommandButton({ header, region, onQueryChange }: Props) 
         onPointerCancel={() => pressTarget.set(1)}
       >
         <SearchIcon />
+        <span>Поиск</span>
+        <kbd aria-hidden="true">{mac ? '⌘K' : 'Ctrl+K'}</kbd>
       </motion.button>
-      <motion.div id="historyCommandField" className="history-command-field" role="search" aria-label="История транскриптов"
-        inert={!open} initial={false} animate={layer(open)}>
+      <motion.div id="historyCommandField" className="history-command-field" role="search" aria-label="Поиск по встречам"
+        aria-hidden={!open} inert={!open} initial={false} animate={layer(open)}>
         <SearchIcon />
         <input
           ref={input}
           id="historySearch"
           type="search"
-          placeholder="Найти в истории"
+          placeholder="Поиск по встречам"
           aria-label="Поиск по названию, отчёту и расшифровке"
           autoComplete="off"
           spellCheck={false}
           value={query}
-          onCompositionStart={() => setComposing(true)}
-          onCompositionEnd={() => setComposing(false)}
           onChange={event => {
             const next = event.target.value;
             setQuery(next);

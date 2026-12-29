@@ -1,0 +1,16 @@
+[package]
+name = "svodka-tinyasr-cli"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+tinyasr = { path = "upstream" } # upstream revision: 39021c5372df3d311c9968583c60331e03ab097b
+flate2 = "1"
+hound = "3"
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"

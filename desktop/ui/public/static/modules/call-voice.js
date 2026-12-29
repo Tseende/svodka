@@ -129,7 +129,7 @@ const callVoice = (() => {
     function renderState() {
         panel.dataset.paused = String(session.paused);
         caption.textContent = session.paused ? 'На паузе' : 'Идёт запись';
-        pause.querySelector('span').textContent = session.paused ? 'Продолжить запись' : 'Пауза записи';
+        pause.querySelector('span').textContent = session.paused ? 'Продолжить' : 'Пауза';
         pause.querySelector('use').setAttribute('href', session.paused ? '#i-player-play' : '#i-player-pause');
         showSystemAudioState(session.systemAudio, session.paused);
         updateWaveform();
@@ -181,7 +181,7 @@ const callVoice = (() => {
             ringLevel = 0;
             showElapsed(0);
             panel.dataset.mode = 'recording';
-            setControl('stop', 'Остановить запись');
+            setControl('stop', 'Завершить запись');
             pause.hidden = false;
             renderState();
             void poll(session);
@@ -196,7 +196,7 @@ const callVoice = (() => {
             const review = playedBars.map((_, i) => Math.max(restLevel, levels[i] ?? 0));
             renderBars(review);
             playedBars.forEach((bar, i) => { bar.style.transform = `scaleY(${review[i].toFixed(3)})`; });
-            caption.textContent = 'Запись звонка готова';
+            caption.textContent = 'Запись готова';
             syncPlayback();
         },
         reset(retry = false) {
@@ -205,7 +205,7 @@ const callVoice = (() => {
             syncPlayback();
             renderBars(samples.fill(restLevel));
             showElapsed(0);
-            const label = retry ? 'Получить запись повторно' : 'Начать запись звонка';
+            const label = retry ? 'Получить запись повторно' : 'Начать запись';
             caption.textContent = retry ? label : 'Готово к записи';
             setControl(retry ? 'retry' : 'mic', label);
         },

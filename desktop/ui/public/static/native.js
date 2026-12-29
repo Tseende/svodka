@@ -153,6 +153,7 @@ async function toggleCallRecording() {
             clearRecordingPlayback(document.getElementById('audioPlayback'));
             document.getElementById('nativeDictationStatus').textContent = '';
             callRecordingActive = true;
+            if (typeof meetingLibrary !== "undefined") meetingLibrary.callFolder = meetingLibrary.folder;
             status.textContent = '';
             callVoice.start(capture.system_capture);
             updatePrimaryActionState();
@@ -162,12 +163,19 @@ async function toggleCallRecording() {
                 callRecordingId = stopped?.recording_id;
                 callRecordingProfile = stopped || null;
                 callRecordingWarning = stopped?.partial ? ' Часть аудио не записалась.' : '';
+                if (stopped?.part_count > 1) callRecordingWarning += ' Запись сохранена в ' + stopped.part_count + ' частях. Здесь открыта первая; остальные доступны в черновиках.';
                 callRecordingActive = false;
                 callVoice.finish();
                 showSystemAudioState();
                 callRecordingPendingRead = true;
                 void loadRecoveryDrafts();
-                try { await window.__openSpeekInvoke('archive_recording', { recordingId: callRecordingId }); } catch (error) { callRecordingWarning += ` Не удалось сохранить копию: ${error.message || error}`; }
+                const parts = stopped?.part_ids?.length ? stopped.part_ids : [callRecordingId];
+                let failures = 0;
+                for (const recordingId of parts) {
+                    try { await window.__openSpeekInvoke('archive_recording', { recordingId }); }
+                    catch { failures++; }
+                }
+                if (failures) callRecordingWarning += ' Не удалось сохранить ' + failures + ' коп. в папку. Исходные записи доступны в черновиках.';
             }
             const audio = await fetchRecordedAudio(callRecordingId);
             if (audio.size < MIN_RECORDING_BYTES) {
@@ -213,17 +221,21 @@ async function toggleCallRecording() {
     }
 }
 
-async function toggleNativeDictation() {
+async function toggleNativeDictation(preparePaste = true) {
     if (dictationBusy || document.getElementById('callRecordBtn').disabled) return;
     dictationBusy = true;
+    const localButton = document.getElementById('dictationBtn');
+    if (localButton) localButton.disabled = true;
     const status = document.getElementById('nativeDictationStatus');
     let recordingId;
     try {
         if (!dictationRecording) {
             if (callRecordingActive || callRecordingPendingRead) throw new Error('Сначала завершите получение записи звонка.');
-            await window.__openSpeekInvoke('prepare_dictation_paste');
+            if (preparePaste) await window.__openSpeekInvoke('prepare_dictation_paste');
             await window.__openSpeekInvoke('start_recording', { mode: 'dictation', device: selectedMicrophone() });
             dictationRecording = true; status.textContent = 'Идёт диктовка';
+            const button = document.getElementById('dictationBtn');
+            if (button) button.textContent = 'Завершить диктовку';
         } else {
             const stopped = await window.__openSpeekInvoke('stop_recording');
             recordingId = stopped.recording_id;
@@ -231,6 +243,7 @@ async function toggleNativeDictation() {
             const body = new FormData();
             body.append('transcription_mode', 'local');
             body.append('source_kind', 'dictation');
+            body.append('cleanup_transcript', 'false');
             body.append('transcribe_only', 'true');
             const signal = requestTimeoutSignal(180_000);
             const jobId = await submitAudioJob(body, recordingId, signal);
@@ -246,6 +259,8 @@ async function toggleNativeDictation() {
                 .catch(error => console.warn('Dictation cleanup failed:', error));
         }
         dictationBusy = false;
+        const button = document.getElementById('dictationBtn');
+        if (button) { button.textContent = dictationRecording ? 'Завершить диктовку' : 'Диктовка'; button.disabled = false; }
     }
 }
 document.addEventListener('native-dictation-toggle', () => void toggleNativeDictation());

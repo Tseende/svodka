@@ -2,7 +2,7 @@
 let recoveryDrafts = [], recoveryGeneration = 0, recoveryDeleting = false, recoveryTimer = null;
 const DRAFT_STATES = Object.freeze({
     saved: 'Запись сохранена', interrupted: 'Расшифровка прервана', failed: 'Не удалось расшифровать',
-    partial: 'Расшифровка сохранена частично', transcribing: 'Идёт расшифровка', audio_missing: 'Аудиофайл не найден',
+    partial: 'Расшифровка сохранена частично', transcribing: 'Идёт расшифровка', audio_missing: 'Аудиофайл не найден', audio_copy_pending:'Текст сохранён · копия аудио не готова',
 });
 const retryableDraft = d => ['saved', 'interrupted', 'failed', 'partial'].includes(d.state);
 function draftTitle(d) {
@@ -20,6 +20,7 @@ async function confirmTextDestination(purpose, { routeKey = 'analysis_route', st
     if (!route?.provider || !route.model || !route.revision) {
         throw new Error('В настройках выберите подключение и модель для текста.');
     }
+    if (route.provider === 'ollama') return route;
     const label = [route.provider, route.upstream, route.model].filter(Boolean).join(' → ');
     if (!window.confirm(purpose + '\nПолучатель: ' + label + '. Продолжить?')) {
         throw new DOMException('Отправка текста отменена.', 'ConsentCancelled');
@@ -27,12 +28,12 @@ async function confirmTextDestination(purpose, { routeKey = 'analysis_route', st
     return route;
 }
 
-async function authorizeCloudAudio(fields) {
+async function authorizeCloudAudio(fields, batch = '') {
     const route = (await requestSettings()).cloud_audio_route;
     if (!route?.provider || !route.model || !route.revision) {
         throw new Error('В настройках выберите подключение и модель для облачной расшифровки.');
     }
-    if (!window.confirm('Отправить аудио этой записи для облачной расшифровки: ' + route.provider + ' → ' + route.model + '?')) {
+    if (!window.confirm((batch ? batch + 'Отправить все аудиофайлы для облачной расшифровки: ' : 'Отправить аудио этой записи для облачной расшифровки: ') + route.provider + ' → ' + route.model + '?')) {
         throw new DOMException('Отправка аудио отменена. Для работы без облака выберите локальную расшифровку.', 'ConsentCancelled');
     }
     fields.set('confirm_cloud_audio', 'true');
@@ -68,6 +69,19 @@ function recoveryButton(label, fn, disabled = false) {
     return el;
 }
 
+async function retainDraftAudio(d) {
+    if (recoveryDeleting || analysisInProgress || pendingAudioJob) return;
+    recoveryDeleting = true;
+    renderRecoveryDrafts(d.id);
+    try {
+        const response = await fetch(API_BASE_URL + '/api/recording-drafts/' + encodeURIComponent(d.id) + '/retain', {
+            method:'POST', signal:requestTimeoutSignal(300000)
+        });
+        if (!response.ok) throw new Error('Не удалось создать копию аудио. Исходная запись сохранена.');
+        void loadHistory();
+    } catch (error) { showError(error.message); }
+    finally { recoveryDeleting = false; await loadRecoveryDrafts(d.id); }
+}
 function appendDraftDownload(actions, d) {
     const feedback = historyElement('span', 'draft-export-status');
     feedback.role = 'status';
@@ -103,13 +117,14 @@ function renderRecoveryDrafts(revealId) {
         const summary = historyElement('summary', 'draft-summary');
         const seconds = Math.max(0, Math.floor(Number(d.duration_ms || 0) / 1000));
         const duration = Math.floor(seconds/60) + ':' + String(seconds%60).padStart(2,'0');
-        const state = d.last_error_code === 'capture_recovered' && d.state === 'saved'
+        const split = ['capture_split','capture_split_recovered'].includes(d.last_error_code);
+        const state = ['capture_recovered','capture_split_recovered'].includes(d.last_error_code) && d.state === 'saved'
             ? 'Восстановлено после сбоя' : DRAFT_STATES[d.state] || 'Состояние записи неизвестно';
-        summary.append(historyElement('span', 'draft-date', draftTitle(d)),
+        summary.append(historyElement('span', 'draft-date', draftTitle(d) + (split && d.last_error_message ? ' · ' + d.last_error_message : '')),
             historyElement('span', 'draft-duration', duration), appIcon('i-chevron-down'),
             historyElement('span', 'draft-state', state));
         card.append(summary);
-        if (d.last_error_message && !['audio_missing', 'interrupted', 'transcription_failed'].includes(d.last_error_code)) {
+        if (!split && d.last_error_message && !['audio_missing', 'interrupted', 'transcription_failed'].includes(d.last_error_code)) {
             card.append(historyElement('span', 'draft-info', d.last_error_message));
         }
         if (d.capture_partial) card.append(historyElement('span', 'draft-info', 'Записана только часть разговора.'));
@@ -118,6 +133,9 @@ function renderRecoveryDrafts(revealId) {
         const actions = historyElement('div', 'draft-actions');
         const busy = recoveryDeleting || analysisInProgress || Boolean(pendingAudioJob);
         if (d.history_id) actions.append(recoveryButton('Открыть текст', () => void loadAnalysisDetail(d.history_id, true), analysisInProgress || recoveryDeleting));
+        if (d.state === 'audio_copy_pending') {
+            actions.append(recoveryButton('Сохранить копию аудио', () => retainDraftAudio(d), busy));
+        }
         if (retryableDraft(d)) {
             const local = recoveryButton(d.state === 'saved' ? 'Расшифровать локально' : 'Повторить локально',
                 () => void retryDraft(d, false), busy);
@@ -167,7 +185,8 @@ async function loadRecoveryDrafts(revealId) {
 }
 
 function deletionNotice(d) {
-    if (!d) return 'Удалить все незавершённые черновики, их локальные копии аудио и непосредственно связанные записи истории (включая отчёты и чат)? Если аудиофайл отсутствует, сохранённый текст останется. Отдельно экспортированные файлы не затрагиваются.';
+    if (!d) return 'Удалить все незавершённые черновики, их локальные копии аудио и непосредственно связанные записи истории (включая отчёты и чат)? Если аудиофайл отсутствует или ожидает сохранения копии, сохранённый текст останется. Отдельно экспортированные файлы не затрагиваются.';
+    if (d.state === 'audio_copy_pending') return 'Отказаться от сохранения копии и удалить исходный WAV? Сохранённый текст останется в истории.';
     if (d.state === 'audio_missing') return 'Убрать черновик с отсутствующим аудиофайлом? Сохранённый текст останется в истории.';
     return 'Удалить этот черновик и локальную копию аудио?' + (d.history_id ? ' Связанная запись истории, её текст, отчёт и чат также будут удалены.' : '') + ' Экспортированные файлы останутся.';
 }
@@ -197,15 +216,17 @@ async function deleteRecoveryDrafts(d) {
 document.getElementById('refreshDrafts')?.addEventListener('click', () => void loadRecoveryDrafts());
 document.getElementById('clearDrafts')?.addEventListener('click', () => void deleteRecoveryDrafts(null));
 
-async function requestSavedReport(id, signal) {
-    if (!analysisType.value) throw new Error('Выберите шаблон отчёта в настройках.');
+async function requestSavedReport(id, signal, previous = {}) {
+    const template = previous.analysis_type || analysisType.value;
+    if (!template) throw new Error('Выберите шаблон отчёта в настройках.');
     const route = await confirmTextDestination('Отправить сохранённый текст расшифровки для создания отчёта? Аудио не отправляется.');
     const response = await fetch(API_BASE_URL + '/api/history/' + encodeURIComponent(id) + '/report', {
         method:'POST', headers:{'Content-Type':'application/json'}, signal,
-        body: JSON.stringify({confirmed_text_route:route, analysis_type:analysisType.value, length_mode:lengthMode?.value || 'Medium'}),
+        body: JSON.stringify({confirmed_text_route:route, analysis_type:template, length_mode:previous.length_mode || lengthMode?.value || 'Medium'}),
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok || data.history_id !== id || data.report_status !== 'ready') {
+        if (route.provider === 'ollama' && response.status === 503 && data.detail) throw new Error(data.detail);
         throw new Error(response.status === 409
             ? 'Отчёт уже запущен или настройки изменились. Откройте запись заново и проверьте выбранное подключение.'
             : 'Не удалось получить отчёт. Проверьте подключение и повторите попытку.');

@@ -31,7 +31,7 @@ const slides = [
   },
   {
     title: 'Отчёты и чат по встрече',
-    description: 'Подключите OpenRouter или DeepSeek в настройках.',
+    description: 'Выберите локальную модель Ollama, OpenRouter или DeepSeek в настройках.',
     visual: 'ai',
     items: [
       { title: 'Отчёты по вашим шаблонам', detail: 'Создавайте свои шаблоны и заранее выбирайте, какие отчёты будут доступны для встреч.' },

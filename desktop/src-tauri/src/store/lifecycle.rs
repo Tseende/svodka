@@ -11,7 +11,7 @@ impl Store {
     }
     pub(crate) fn mark_missing_draft_audio(&self, id: &str) -> rusqlite::Result<()> {
         // Based on a validated draft lookup, never a path submitted by a caller.
-        self.connect()?.execute("UPDATE recording_drafts SET state='audio_missing',updated_at=unixepoch(),last_error_code='audio_missing',last_error_message='Аудиофайл не найден.' WHERE id=? AND state IN ('saved','partial','failed','interrupted')",[id])?;
+        self.connect()?.execute("UPDATE recording_drafts SET state='audio_missing',audio_copy_pending=0,updated_at=unixepoch(),last_error_code='audio_missing',last_error_message='Аудиофайл не найден.' WHERE id=? AND (state IN ('saved','partial','failed','interrupted') OR audio_copy_pending=1)",[id])?;
         Ok(())
     }
     pub(crate) fn recover_reports(&self) -> rusqlite::Result<()> {
@@ -42,7 +42,7 @@ impl Store {
             } else {
                 "completed"
             };
-            if tx.execute("UPDATE recording_drafts SET history_id=?,state=?,updated_at=unixepoch(),last_error_code=NULL,last_error_message=NULL WHERE id=? AND attempt_id=? AND state='transcribing'",params![id,state,draft_id,attempt])?!=1 { return Ok(None); }
+            if tx.execute("UPDATE recording_drafts SET history_id=?,state=?,audio_copy_pending=(?2='completed' AND (SELECT retain_audio FROM library_preferences)=1),updated_at=unixepoch(),last_error_code=NULL,last_error_message=NULL WHERE id=? AND attempt_id=? AND state='transcribing'",params![id,state,draft_id,attempt])?!=1 { return Ok(None); }
         }
         tx.commit()?;
         Ok(Some(id))
@@ -58,7 +58,20 @@ impl Store {
     ) -> rusqlite::Result<bool> {
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(Immediate)?;
-        if tx.execute("UPDATE analysis_history SET transcription=?,cleanup_route=? WHERE id=? AND worker_token=?",params![text,sql_value(route),id,token])?!=1 { return Ok(false); }
+        // Snapshot the unique original exactly once, in the same transaction as correction.
+        let original: Option<String> = tx.query_row("SELECT transcription FROM analysis_history WHERE id=? AND worker_token=? AND revision=0",params![id,token],|r|r.get(0)).optional()?;
+        let Some(original) = original else {
+            return Ok(false);
+        };
+        let raw_cues: Vec<Cue> = Self::read_segments(&tx, id)?
+            .into_iter()
+            .map(|(_, cue)| cue)
+            .collect();
+        tx.execute(
+            "INSERT OR IGNORE INTO raw_transcripts(analysis_id,transcription,cues) VALUES(?,?,?)",
+            params![id, original, json!(raw_cues).to_string()],
+        )?;
+        if tx.execute("UPDATE analysis_history SET transcription=?,cleanup_route=? WHERE id=? AND worker_token=? AND revision=0",params![text,sql_value(route),id,token])?!=1 { return Ok(false); }
         tx.execute(
             "DELETE FROM transcription_segments WHERE analysis_id=?",
             [id],
@@ -84,7 +97,7 @@ impl Store {
     ) -> rusqlite::Result<Option<String>> {
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(Immediate)?;
-        let n=tx.execute("UPDATE analysis_history SET report_status='pending',report_error_code=NULL,report_error_message=NULL,worker_token=? WHERE id=? AND report_status IN ('not_requested','failed') AND trim(COALESCE(transcription,''))!='' AND analysis_result=''",params![token,id])?;
+        let n=tx.execute("UPDATE analysis_history SET report_status='pending',report_error_code=NULL,report_error_message=NULL,worker_token=? WHERE id=? AND ((report_status IN ('not_requested','failed') AND analysis_result='') OR (report_stale=1 AND report_status!='pending')) AND trim(COALESCE(transcription,''))!=''",params![token,id])?;
         if n != 1 {
             return Ok(None);
         }
@@ -104,7 +117,9 @@ impl Store {
         content: &str,
         meta: &Value,
     ) -> rusqlite::Result<bool> {
-        Ok(self.connect()?.execute("UPDATE analysis_history SET analysis_result=?,report_status='ready',report_error_code=NULL,report_error_message=NULL,worker_token=NULL,report_route=?,analysis_type=?,analysis_type_label=?,length_mode=?,model_used=?,analysis_model_requested=?,analysis_model_used=?,analysis_model_fallback_reason=NULL,report_word_count=?,report_was_compressed=?,report_was_truncated=? WHERE id=? AND worker_token=? AND report_status='pending'",params![content,sql_value(&meta["text_route"]),sql_value(&meta["analysis_type"]),sql_value(&meta["analysis_type_label"]),sql_value(&meta["length"]),sql_value(&meta["analysis_model_used"]),sql_value(&meta["analysis_model_requested"]),sql_value(&meta["analysis_model_used"]),sql_value(&meta["report_word_count"]),sql_value(&meta["report_was_compressed"]),sql_value(&meta["report_was_truncated"]),id,token])?==1)
+        Ok(self.connect()?.execute("UPDATE analysis_history SET analysis_result=?,report_stale=0,
+            report_edit=COALESCE((SELECT max(revision) FROM transcript_edits WHERE analysis_id=analysis_history.id),-1),
+            indexed_report=?,report_status='ready',report_error_code=NULL,report_error_message=NULL,worker_token=NULL,report_route=?,analysis_type=?,analysis_type_label=?,length_mode=?,model_used=?,analysis_model_requested=?,analysis_model_used=?,analysis_model_fallback_reason=NULL,report_word_count=?,report_was_compressed=?,report_was_truncated=? WHERE id=? AND worker_token=? AND report_status='pending'",params![content,meta["indexed_report"].as_bool().unwrap_or(false),sql_value(&meta["text_route"]),sql_value(&meta["analysis_type"]),sql_value(&meta["analysis_type_label"]),sql_value(&meta["length"]),sql_value(&meta["analysis_model_used"]),sql_value(&meta["analysis_model_requested"]),sql_value(&meta["analysis_model_used"]),sql_value(&meta["report_word_count"]),sql_value(&meta["report_was_compressed"]),sql_value(&meta["report_was_truncated"]),id,token])?==1)
     }
     pub(crate) fn fail_saved_report(&self, token: &str, code: &str) -> rusqlite::Result<bool> {
         let (code, msg) = match code {

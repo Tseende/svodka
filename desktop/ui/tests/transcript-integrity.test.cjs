@@ -113,12 +113,43 @@ test('an untimed hit restores full text after a timed search', async () => {
   };
   const ctx = workspace({
     transcriptNavigationToken: 0, resultTab: () => ({}), selectResultView: noop, currentTranscription: 'Первый пропуск второй',
+    feedEl: {dataset: {view:'transcript'}},
     feedVariantEls: { transcription: { isConnected: true, querySelector: () => text } },
     requestAnimationFrame: noop,
   });
   vm.runInNewContext(functions('modules/results', 'openTranscriptHit'), ctx);
   await ctx.openTranscriptHit({ analysis_id: 1, segment_idx: null });
   assert.equal(text.dataset.timed, undefined);
+});
+
+test('source links use one segment load and abandon navigation after a view change', async () => {
+  let ready, requests = 0;
+  const turn = {};
+  const text = {
+    dataset: {}, classList: {contains: () => false},
+    querySelector: selector => selector === '[data-segment-index="1"]' ? turn : null,
+  };
+  const message = {
+    isConnected: true, querySelector: () => text,
+    reviewReady: new Promise(resolve => {ready = resolve;}),
+  };
+  const ctx = workspace({
+    transcriptNavigationToken: 0, currentTranscription: 'Первая и вторая реплики',
+    resultTab: () => ({}), selectResultView: noop, requestAnimationFrame: noop,
+    feedEl: {dataset:{view:'transcript'}}, feedVariantEls:{transcription:message},
+    fetch: () => { requests++; throw new Error('duplicate segment request'); },
+  });
+  vm.runInNewContext(functions('modules/results', 'openTranscriptHit'), ctx);
+  const hit = {analysis_id:1, segment_idx:1};
+  const pending = ctx.openTranscriptHit(hit);
+  await Promise.resolve();
+  ctx.feedEl.dataset.view = 'report';
+  text.dataset.timed = 'true';
+  ready();
+  assert.equal(await pending, undefined);
+  ctx.feedEl.dataset.view = 'transcript';
+  assert.equal(await ctx.openTranscriptHit(hit),turn);
+  assert.equal(requests,0);
 });
 
 test('incomplete capture is warned on history reopen separately from recognition quality', async () => {

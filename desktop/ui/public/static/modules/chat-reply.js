@@ -65,9 +65,12 @@ function linkTranscriptTimes(content) {
             const button = feedNode('button', 'turn-link', match[0]);
             button.type = 'button';
             button.title = 'Перейти к реплике';
-            button.onclick = () => {
+            button.onclick = async () => {
                 selectResultView('transcript');
-                const wrap = feedVariantEls.transcription.querySelector('.transcription-wrap');
+                const message = feedVariantEls.transcription;
+                await message?.reviewReady;
+                if (!message?.isConnected || feedEl.dataset.view !== 'transcript') return;
+                const wrap = message.querySelector('.transcription-wrap');
                 if (wrap.querySelector('[data-timed="true"]')) wrap.querySelector('.transcription-view-toggle')?.click();
                 const target = wrap.querySelector(`[data-timestamp="${stamp}"]`);
                 if (!target) return;
@@ -87,6 +90,7 @@ function showChatReply(options, { pending, fullWidth = false, animate = false } 
     const content = buildFeedBot(options);
     content.classList.add('chat-reply-content');
     if (!fullWidth) linkTranscriptTimes(content);
+    if (options.linkSources) transcriptReview.link(content);
     const reveal = !chatReducedMotion.matches && Boolean(options.markdown?.trim());
     if (!pending && animate && reveal) pending = showChatThinking(options.label);
     if (!pending) {

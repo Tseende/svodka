@@ -8,9 +8,63 @@ const meetingPlayer = (() => {
     const elapsed = panel.querySelector('.player-position');
     const duration = panel.querySelector('.player-duration');
     let url = null;
+    let currentFile = null;
+    let saved = null;
+    let convert = null;
+    let generation = 0;
+    let clip = null;
+    let timer;
+    function stopClip() {
+        if (timer) clearInterval(timer);
+        timer = null;
+        if (clip) {
+            clip.button.classList.remove('is-playing');
+            clip.button.title = 'Прослушать реплику';
+        }
+        clip = null;
+    }
+    function checkEnd() {
+        if (!clip || audio.currentTime < clip.end) return;
+        audio.pause();
+        stopClip();
+    }
+    function attach(file) {
+        reset();
+        currentFile = file;
+        url = URL.createObjectURL(file);
+        audio.src = url;
+        elapsed.textContent = '00:00';
+        slider.value = 0;
+    }
+    async function ensureAudio() {
+        if (url) return true;
+        if (!saved && !convert) return false;
+        const ticket = ++generation;
+        try {
+            let response;
+            if (saved) {
+                response = await fetch('/api/history/' + saved + '/audio',{cache:'no-store'});
+            } else {
+                const form = new FormData();
+                form.append('file',convert);
+                response = await fetch('/api/preview',{method:'POST',body:form});
+            }
+            if (!response.ok) throw new Error();
+            const file = await response.blob();
+            if (ticket !== generation) return false;
+            attach(file);
+            return true;
+        } catch {
+            if (ticket === generation) feedNote('Не удалось открыть аудио встречи.', 'error');
+            return false;
+        }
+    }
     createVoiceRibbon(panel, matchMedia('(prefers-reduced-motion: reduce)'));
 
     function reset() {
+        generation++;
+        saved = currentFile = convert = null;
+        stopClip();
         panel.hidden = true;
         if (!url) return;
         audio.pause();
@@ -38,7 +92,10 @@ const meetingPlayer = (() => {
         try {
             await audio.play();
         } catch (error) {
-            if (url === current && error.name !== 'AbortError') feedNote('Не удалось воспроизвести запись.', 'error');
+            if (url === current && error.name !== 'AbortError') {
+                stopClip();
+                feedNote('Не удалось воспроизвести запись.', 'error');
+            }
         }
     }
 
@@ -50,28 +107,58 @@ const meetingPlayer = (() => {
         sync();
     });
     audio.addEventListener('error', () => {
-        if (audio.error) reset();
+        if (audio.error && url) {
+            const original = currentFile;
+            reset();
+            if (original?.name) {
+                convert = currentFile = original;
+            } else {
+                feedNote('Не удалось воспроизвести этот формат аудио.', 'error');
+            }
+        }
     });
+    audio.addEventListener('ended',stopClip);
     for (const event of ['playing', 'pause', 'ended']) audio.addEventListener(event, sync);
     audio.addEventListener('timeupdate', () => {
+        checkEnd();
         slider.value = audio.currentTime;
         elapsed.textContent = clock(audio.currentTime);
     });
-    slider.oninput = () => { audio.currentTime = slider.valueAsNumber; };
-    control.onclick = () => audio.paused ? play() : audio.pause();
+    slider.oninput = () => { stopClip(); audio.currentTime = slider.valueAsNumber; };
+    control.onclick = () => {
+        if (audio.paused) return play();
+        audio.pause();
+        stopClip();
+    };
 
     return {
         reset,
-        get available() { return Boolean(url); },
-        attach(file) {
-            reset();
-            url = URL.createObjectURL(file);
-            audio.src = url;
-            elapsed.textContent = '00:00';
-            slider.value = 0;
+        get available() { return Boolean(url || saved || convert); },
+        get file() { return currentFile; },
+        attach,
+        restore(id, file, retained) {
+            if (file) attach(file);
+            else if (retained) saved = id;
         },
-        seek(timestamp) {
-            if (!url) return;
+        async fragment(segment, button) {
+            if (!url && !await ensureAudio()) return;
+            if (!button.isConnected) return;
+            if (clip?.button === button && !audio.paused) {
+                audio.pause();
+                stopClip();
+                return;
+            }
+            stopClip();
+            clip = {button,end:segment.end_ms / 1000};
+            button.title = 'Пауза';
+            button.classList.add('is-playing');
+            audio.currentTime = segment.start_ms / 1000;
+            timer = setInterval(checkEnd,35);
+            await play();
+        },
+        async seek(timestamp) {
+            if (!url && !await ensureAudio()) return;
+            stopClip();
             audio.currentTime = timestamp.split(':').reduce((value, part) => value * 60 + Number(part), 0);
             void play();
         },

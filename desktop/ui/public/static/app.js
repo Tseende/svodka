@@ -34,6 +34,7 @@ const gigaamSetupMessage = document.getElementById('gigaamSetupMessage');
 const gigaamSetupProgress = document.getElementById('gigaamSetupProgress');
 const retryGigaamSetup = document.getElementById('retryGigaamSetup');
 let gigaamPreparationInProgress = false;
+let selectedLocalAsr = "gigaam";
 let analysisInProgress = false;
 let analysisWaitController = null;
 let pendingAudioJob = null;
@@ -89,6 +90,16 @@ async function prepareGigaamOnStartup() {
     if (gigaamPreparationInProgress || transcriptionModeSelect.value !== LOCAL_TRANSCRIPTION_MODE) return;
     gigaamPreparationInProgress = true;
     try {
+        const responseSettings = await fetch(`${API_BASE_URL}/api/settings`, {cache:'no-store', signal:AbortSignal.timeout(10000)});
+        if (!responseSettings.ok) throw new Error('Local settings unavailable');
+        const {settings} = await responseSettings.json();
+        selectedLocalAsr = settings?.local_asr || 'gigaam';
+        transcriptionModeSelect.querySelector('option[value="local"]').textContent = selectedLocalAsr === 'tinyasr' ? 'TinyASR' : 'GigaAM';
+        renderCustomSelectOptions(transcriptionModeSelect);
+        if (selectedLocalAsr === 'tinyasr') {
+            gigaamSetup.hidden = true;
+            return; // TinyASR is installed explicitly from Settings; do not download GigaAM.
+        }
         const start = await fetch(`${API_BASE_URL}/api/transcription/gigaam/prepare`, {
             method: 'POST', signal: AbortSignal.timeout(10_000),
         });
@@ -122,6 +133,7 @@ bindAnalysisPreferences(lengthMode, transcriptionModeSelect, () => {
     }
 });
 retryGigaamSetup.addEventListener('click', prepareGigaamOnStartup);
+window.addEventListener('focus', () => void prepareGigaamOnStartup());
 const clearBtn = document.getElementById('clearBtn');
 const serviceStatus = document.getElementById('serviceStatus');
 const resultsSection = document.getElementById('resultsSection');
@@ -150,14 +162,24 @@ function bindDesktopActions() {
             if (workspace.classList.contains('has-results')) startNewTranscript();
             if (!workspace.classList.contains('has-results') && setInputMode('upload') !== false) audioInput.click();
         }],
+        ['backToQueue', () => {
+            if (!canSwitchTranscript()) return;
+            historyDetailToken++;
+            currentAnalysisId = null;
+            hideResults();
+            syncRecentSelection();
+            setInputMode('upload');
+        }],
         ['analyzeBtn', () => void startAnalysis()],
-        ['transcribeOnlyBtn', () => void startAnalysis(true)],
+        ['transcribeOnlyBtn', () => void startAnalysis(true, undefined, false)],
+        ['correctedTranscriptBtn', () => void startAnalysis(true, undefined, true)],
+        ['dictationBtn', () => void toggleNativeDictation(false)],
         ['stopWaitingBtn', () => analysisWaitController?.abort(new Error('Ожидание остановлено.'))],
         ['resumeAudioJobBtn', () => {
             if (pendingAudioJob && canSwitchTranscript()) void runAnalysis(pendingAudioJob);
         }],
         ['clearBtn', () => {
-            if ((callRecordingId || recordedBlob || callRecordingPendingRead) && !confirm('Очистить форму? Сохранённая запись останется в «Незавершённых».')) return;
+            if ((callRecordingId || recordedBlob || callRecordingPendingRead) && !confirm('Очистить форму? Сохранённая запись останется в разделе «Незавершённые записи».')) return;
             clearAll();
         }],
         ['newTranscript', () => startNewTranscript()],
@@ -203,7 +225,10 @@ initFileDropZone();
 
 textInput.addEventListener('input', updatePrimaryActionState);
 window.addEventListener('storage', event => {
-    if (event.key === CALL_CLEANUP_STORAGE_KEY || event.key === null) updatePrimaryActionState();
+    if (event.key === CALL_CLEANUP_STORAGE_KEY || event.key === TRANSCRIPTION_MODE_STORAGE_KEY || event.key === null) {
+        updatePrimaryActionState();
+        void refreshProcessingRoute();
+    }
 });
 
 if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
@@ -228,7 +253,7 @@ function describeAnalysisInput(mode, text, file) {
     return { label, sub };
 }
 
-async function startAnalysis(transcribeOnly = false, mode = currentInputMode) {
+async function startAnalysis(transcribeOnly = false, mode = currentInputMode, cleanup = cleanupEnabled()) {
     if (analysisInProgress) return;
     hideError();
     if (!transcribeOnly && !analysisType.value) {
@@ -264,6 +289,8 @@ async function startAnalysis(transcribeOnly = false, mode = currentInputMode) {
         return;
     }
 
+    if (mode === 'upload' && importQueue.active) return importQueue.run(transcribeOnly, undefined, cleanup);
+
     // A text file goes through the same path as pasted text: no transcription.
     const uploadedFile = mode === 'upload' ? selectedUploadFile : null;
     const uploadedTextFile = isTextFile(uploadedFile);
@@ -277,6 +304,7 @@ async function startAnalysis(transcribeOnly = false, mode = currentInputMode) {
     await runAnalysis({
         source: describeAnalysisInput(mode, text, uploadedFile),
         transcribeOnly,
+        cleanup,
         recording,
         uploadedFile,
         textAnalysis,
@@ -284,9 +312,10 @@ async function startAnalysis(transcribeOnly = false, mode = currentInputMode) {
     });
 }
 
-async function runAnalysis({ id, source, transcribeOnly, recording, uploadedFile, textAnalysis, text, draftId, retryFields }) {
+async function runAnalysis({ id, source, transcribeOnly, cleanup, recording, uploadedFile, textAnalysis, text, draftId, retryFields }) {
     if (analysisInProgress || recoveryDeleting) return;
     let wait;
+    let result;
     hideError();
     analysisInProgress = true;
     updatePrimaryActionState();
@@ -302,7 +331,6 @@ async function runAnalysis({ id, source, transcribeOnly, recording, uploadedFile
             }
         }
         feedStart(source.label, transcribeOnly ? 'Расшифровка аудио' : source.sub);
-        let result;
         if (textAnalysis) {
             wait = startAnalysisWait(480_000);
             result = await analyzeText(text, uploadedFile, wait.signal);
@@ -314,8 +342,8 @@ async function runAnalysis({ id, source, transcribeOnly, recording, uploadedFile
             if (!id) {
                 draftId ||= recording ? callRecordingId : null;
                 id = retryFields ? await submitAudioJob(retryFields, draftId)
-                    : await analyzeAudio(transcribeOnly, { recording, file: uploadedFile });
-                pendingAudioJob = { id, source, transcribeOnly, recording, uploadedFile, draftId };
+                    : await analyzeAudio(transcribeOnly, { recording, file: uploadedFile, cleanup });
+                pendingAudioJob = { id, source, transcribeOnly, cleanup, recording, uploadedFile, draftId };
                 if (draftId) void loadRecoveryDrafts();
             }
             wait = startAnalysisWait(3_600_000);
@@ -330,6 +358,7 @@ async function runAnalysis({ id, source, transcribeOnly, recording, uploadedFile
             // Audio playback is session-local. A recovered history checkpoint
             // never adopts a blob from another meeting.
             if (recording || (uploadedFile && !textAnalysis)) meetingPlayer.attach(recording || uploadedFile);
+            else if (result.metadata?.playback) meetingPlayer.restore(result.history_id,null,true);
             if (result.history_id) {
                 consumeRecordedAudio(recording);
                 // A successful checkpoint owns the result. A repeated click must use the
@@ -357,21 +386,22 @@ async function runAnalysis({ id, source, transcribeOnly, recording, uploadedFile
             feedNote('К этой обработке можно вернуться кнопкой «Вернуться к обработке».');
             return;
         }
-        console.error('Analysis error:', error);
-        feedFail(wait?.signal.aborted ? wait.signal.reason.message
-            : `Ошибка ${transcribeOnly ? 'расшифровки' : 'анализа'}: ${error.message || 'Неизвестная ошибка'}`);
-        if (recording && recordedBlob === recording) {
-            const back = document.createElement('button');
-            back.type = 'button';
-            back.className = 'btn btn-secondary btn-small';
-            back.textContent = 'Вернуться к записи';
-            back.addEventListener('click', () => {
-                hideResults();
-                setInputMode('record');
-                document.getElementById('callRecordBtn').focus();
-            });
-            feedAppend(back);
+        const message = wait?.signal.aborted ? wait.signal.reason.message
+            : `Ошибка ${transcribeOnly ? 'расшифровки' : 'анализа'}: ${error.message || 'Неизвестная ошибка'}`;
+        // The composer is otherwise hidden behind the failed result. Keep the
+        // original input available for retry, including when consent was declined.
+        const sourceMode = uploadedFile && uploadedFile === selectedUploadFile ? 'upload'
+            : recording && recordedBlob === recording ? 'record'
+            : textAnalysis && !uploadedFile ? 'text' : null;
+        if (!result && sourceMode) {
+            hideResults();
+            setInputMode(sourceMode);
+            if (error.name !== 'ConsentCancelled') showError(message);
+            if (sourceMode === 'text') textInput.focus({ preventScroll: true });
+            return;
         }
+        console.error('Analysis error:', error);
+        feedFail(message);
     } finally {
         wait?.finish();
         analysisInProgress = false;
@@ -433,11 +463,15 @@ function startAudioProgress(transcribeOnly) {
     feedProgressStart(steps, 'prepare');
 }
 
-async function analyzeAudio(transcribeOnly, { recording, file }) {
+async function analyzeAudio(transcribeOnly, { recording, file, cleanup = cleanupEnabled() }) {
     const transcriptionMode = transcriptionModeSelect.value;
     const isCallRecording = recording?.size >= MIN_RECORDING_BYTES;
     const formData = new FormData();
     
+    if (typeof meetingLibrary !== 'undefined') {
+        const folder = isCallRecording ? meetingLibrary.callFolder : meetingLibrary.folder;
+        if (folder) formData.set('folder_id',folder);
+    }
     if (isCallRecording) {
         formData.append('file', recording, 'recording.wav');
         formData.append('speaker_layout', recordedSpeakerLayout);
@@ -453,11 +487,10 @@ async function analyzeAudio(transcribeOnly, { recording, file }) {
     formData.append('length_mode', lengthMode?.value || 'Medium');
     formData.append('transcription_mode', transcriptionMode);
     formData.append('transcribe_only', transcribeOnly);
-    const cleanup = cleanupEnabled();
     formData.append('cleanup_transcript', String(cleanup));
     if (transcriptionMode === CLOUD_TRANSCRIPTION_MODE) await authorizeCloudAudio(formData);
     if (!transcribeOnly || cleanup) {
-        const purpose = !transcribeOnly && cleanup ? 'Отправить текст расшифровки для правки и создания отчёта?' : !transcribeOnly ? 'Отправить текст расшифровки для создания отчёта?' : 'Отправить текст расшифровки для облачной правки?';
+        const purpose = !transcribeOnly && cleanup ? 'Отправить текст расшифровки для правки и создания отчёта?' : !transcribeOnly ? 'Отправить текст расшифровки для создания отчёта?' : 'Отправить текст расшифровки для правки?';
         formData.append('confirmed_text_route', JSON.stringify(await confirmTextDestination(purpose)));
     }
     feedProgressStep('prepare', 'Передаём запись локальному сервису');
@@ -594,6 +627,7 @@ function renderStandaloneTranscript(result, { recording, historyId } = {}) {
     feedTranscriptionMeta = buildTranscriptionMeta(result.metadata || {}).text;
     feedExportSource = historyId ? { kind: 'history', id: historyId } : currentTranscriptExportSource(result);
     feedSubtitleTiming = result.subtitleTiming || (result.segments?.length ? 'exact' : 'unavailable');
+    if (typeof transcriptReview !== 'undefined') transcriptReview.set(result.metadata || {},historyId);
     const message = feedShowTranscription();
     selectStandaloneTranscriptView();
     updateChatVisibility();
@@ -640,7 +674,7 @@ function renderStandaloneTranscript(result, { recording, historyId } = {}) {
         const reason = { route_changed: 'Подключение для отчёта изменилось.',
             provider_unavailable: 'Отчёт не готов. Провайдер не ответил.',
             timeout: 'Время ожидания отчёта истекло.', interrupted: 'Создание отчёта прервано.' }[code];
-        showReportIssue(reason || result.metadata?.report_error_message || 'Не удалось создать отчёт. Проверьте подключение.');
+        showReportIssue(result.report_error_message || reason || result.metadata?.report_error_message || 'Не удалось создать отчёт. Проверьте подключение.');
     } else if (pending) {
         heading.textContent = 'Формируем отчёт…';
         detail.textContent = 'Расшифровка уже сохранена.';
@@ -726,7 +760,7 @@ async function displayResults(result, recording, { saved, title = null } = {}) {
         transcription: result.transcription,
         metadata: result.metadata || {},
         fresh: true,
-        exportSource: saved?.id && !result.segments?.length
+        exportSource: saved?.id
             ? { kind: 'history', id: saved.id } : currentTranscriptExportSource(result),
         subtitleTiming: result.subtitleTiming || (result.segments?.length ? 'exact' : 'unavailable'),
         stats: result.stats || null,
@@ -755,14 +789,14 @@ async function displayResults(result, recording, { saved, title = null } = {}) {
 
 function buildTranscriptionMeta(metadata) {
     const engineName = metadata.transcription_engine === 'gigaam-v3-e2e-ctc-int8'
-        ? 'GigaAM v3' : metadata.transcription_engine === 'gigaam-v4-e2e-ctc-int8' ? 'GigaAM v4' : metadata.transcription_engine;
+        ? 'GigaAM v3' : metadata.transcription_engine === 'gigaam-v4-e2e-ctc-int8' ? 'GigaAM v4' : metadata.transcription_engine === 'tinyasr-en-ru-uk-int4' ? 'TinyASR INT4' : metadata.transcription_engine;
     if (!engineName) return { text: '', warning: false };
     const gigaamBackend = PROCESSING_BACKEND_LABELS[metadata.gigaam_backend];
     const diarizationBackend = PROCESSING_BACKEND_LABELS[metadata.diarization_backend];
     const engine = gigaamBackend ? `${engineName} · ${gigaamBackend}` : engineName;
     const deviceLabel = diarizationBackend ? ` · Nemotron: ${diarizationBackend}` : '';
 
-    const elapsed = Number(metadata.transcription_elapsed_seconds);
+    const elapsed = Number(metadata.transcription_elapsed_seconds ?? NaN);
     const elapsedLabel = Number.isFinite(elapsed) ? ` · ${elapsed.toFixed(1)} сек` : '';
     const cost = Number(metadata.transcription_cost_usd);
     const costLabel = Number.isFinite(cost) && cost > 0 ? ` · $${cost.toFixed(4)}` : '';
@@ -882,7 +916,7 @@ function canSwitchTranscript() {
 function startNewTranscript() {
     if (!canSwitchTranscript()) return;
     const hasDraft = textInput.value.trim() || selectedUploadFile || recordedBlob || callRecordingPendingRead;
-    if ((callRecordingPendingRead || (hasDraft && !currentAnalysisId)) && !confirm('Начать новый транскрипт и очистить форму? Сохранённая запись останется в «Незавершённых».')) return;
+    if ((callRecordingPendingRead || (hasDraft && !currentAnalysisId)) && !confirm('Начать новую встречу и очистить форму? Сохранённая запись останется в разделе «Незавершённые записи».')) return;
     clearAll();
     inputTabList.querySelector('[aria-selected="true"]').focus();
 }
@@ -893,7 +927,8 @@ function clearAll() {
     textInput.value = '';
     audioInput.value = '';
     selectedUploadFile = null;
-    fileInfo.textContent = 'Файл не выбран';
+    if (typeof importQueue !== 'undefined') importQueue.clear();
+    fileInfo.textContent = '';
     analysisType.value = Array.from(analysisType.options).find(option => !option.disabled)?.value ?? '';
     syncCustomSelect(analysisType);
     
@@ -943,30 +978,39 @@ initNavigation();
 initInputTabs();
 setInputMode(DEFAULT_INPUT_MODE);
 
-// Check API health on load
-window.addEventListener('load', async () => {
+window.addEventListener('focus', () => void refreshProcessingRoute());
+
+// Report failures visibly and retry the entire local connection, not just the list.
+let serviceReady = false;
+let serviceChecking = false;
+async function checkLocalService() {
+    if (serviceChecking) return;
+    serviceChecking = true;
+    const wasReady = serviceReady;
     try {
         const response = await fetch(`${API_BASE_URL}/api/health`);
-        if (!response.ok) {
-            console.warn('Backend API may not be running');
-            updateServiceStatus('Сервис не подключён');
-        } else {
-            const health = await response.json();
-            if (!health.cloud_transcription_available && transcriptionModeSelect.value === CLOUD_TRANSCRIPTION_MODE) {
-                transcriptionModeSelect.value = LOCAL_TRANSCRIPTION_MODE;
-                localStorage.setItem(TRANSCRIPTION_MODE_STORAGE_KEY, LOCAL_TRANSCRIPTION_MODE);
-            }
-            void loadRecoveryDrafts();
-            void prepareGigaamOnStartup();
-            void loadHistory();
-            await refreshAudioDeviceLists().catch(error => {
-                console.warn('Audio device refresh failed on load:', error);
-            });
-            updateServiceStatus('Сервис подключён');
+        if (!response.ok) throw new Error('Local service unavailable');
+        const health = await response.json();
+        if (!health.cloud_transcription_available && transcriptionModeSelect.value === CLOUD_TRANSCRIPTION_MODE) {
+            transcriptionModeSelect.value = LOCAL_TRANSCRIPTION_MODE;
+            localStorage.setItem(TRANSCRIPTION_MODE_STORAGE_KEY, LOCAL_TRANSCRIPTION_MODE);
         }
+        serviceReady = true;
+        void loadRecoveryDrafts();
+        void refreshProcessingRoute();
+        void prepareGigaamOnStartup();
+        if (!wasReady && typeof meetingLibrary !== 'undefined') {
+            try { await meetingLibrary.refresh(); } catch { void loadHistory(); }
+        } else void loadHistory();
+        await refreshAudioDeviceLists().catch(error => {
+            console.warn('Audio device refresh failed on load:', error);
+        });
+        updateServiceStatus('Сервис подключён');
     } catch (error) {
         console.warn('Cannot connect to backend API');
-        updateServiceStatus('Offline');
-        showError('Внимание: Не удается подключиться к серверу. Убедитесь, что бэкенд запущен.');
-    }
-});
+        serviceReady = false;
+        updateServiceStatus('Сервис не подключён');
+        renderHistoryLoadStatus('Локальный сервис не отвечает. Повторите подключение.');
+    } finally { serviceChecking = false; }
+}
+window.addEventListener('load', () => void checkLocalService());

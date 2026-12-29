@@ -1,6 +1,7 @@
 
     <!-- Tabler Icons v3.55.0 (MIT), https://github.com/tabler/tabler-icons -->
     <svg class="icon-sprite" aria-hidden="true" focusable="false">
+        <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></symbol>
         <symbol id="i-adjustments" viewBox="0 0 24 24"><path d="M12 6a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M4 6l8 0" /><path d="M16 6l4 0" /><path d="M6 12a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M4 12l2 0" /><path d="M10 12l10 0" /><path d="M15 18a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" /><path d="M4 18l11 0" /><path d="M19 18l1 0" /></symbol>
         <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 9v4" /><path d="M10.363 3.591l-8.106 13.534a1.914 1.914 0 0 0 1.636 2.871h16.214a1.914 1.914 0 0 0 1.636 -2.87l-8.106 -13.536a1.914 1.914 0 0 0 -3.274 0" /><path d="M12 16h.01" /></symbol>
         <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 5l0 14" /><path d="M18 11l-6 -6" /><path d="M6 11l6 -6" /></symbol>
@@ -38,16 +39,22 @@
         <div class="app-titlebar" data-tauri-drag-region>
             <button type="button" class="titlebar-button" id="navCollapse" title="Свернуть боковую панель" aria-label="Свернуть боковую панель" aria-expanded="true" aria-controls="recentTranscripts"><svg class="icon" aria-hidden="true"><use href="#i-sidebar"></use></svg></button>
         </div>
-        <nav class="nav-rail" id="navRail" aria-label="Рабочая область">
-            <div class="sidebar-header" id="historyCommandMount"></div>
+        <nav class="nav-rail" id="navRail" aria-label="Главное меню">
+            <div class="sidebar-header" id="wordmarkMount"></div>
             <div class="sidebar-top">
                 <button type="button" class="nav-item new-transcript" id="newTranscript" title="Новая встреча" aria-label="Новая встреча"><svg class="icon" aria-hidden="true"><use href="#i-new-transcript"></use></svg><span class="sidebar-label">Новая встреча</span></button>
-                <button type="button" class="nav-item" id="importMeeting" title="Импорт файла" aria-label="Импорт файла"><svg class="icon" aria-hidden="true"><use href="#i-file-upload"></use></svg><span class="sidebar-label">Импорт файла</span></button>
+                <button type="button" class="nav-item" id="importMeeting" title="Импорт файлов" aria-label="Импорт файлов"><svg class="icon" aria-hidden="true"><use href="#i-file-upload"></use></svg><span class="sidebar-label">Импорт файлов</span></button>
             </div>
             <section id="recentTranscripts" class="recent-transcripts" aria-labelledby="recentTitle">
-                <div class="recent-heading">
-                    <h2 id="recentTitle">Недавние</h2>
+                <h2 class="visually-hidden" id="recentTitle">История встреч</h2>
+                <div class="history-tools" id="historyCommandMount"></div>
+                <div class="folder-bar">
+                    <svg class="icon" aria-hidden="true"><use href="#i-folder"></use></svg>
+                    <select id="folderScope" aria-label="Папка для поиска и новых встреч"><option value="">Все встречи</option></select>
+                    <select id="folderActions" aria-label="Действия папки" title="Действия папки" hidden><option value="">⋯</option><option value="rename">Переименовать папку…</option><option value="delete">Удалить папку…</option></select>
+                    <button class="icon-button" id="newFolder" type="button" title="Создать папку" aria-label="Создать папку">+</button>
                 </div>
+                <div class="history-load-status" id="historyLoadStatus" hidden><span id="historyLoadMessage" role="status"></span><button type="button" class="btn btn-quiet btn-small" id="retryHistory">Повторить</button></div>
                 <div class="recent-scroll">
                     <section id="recoveryShelf" aria-labelledby="recoveryTitle" hidden>
                         <div class="recovery-heading">
@@ -89,10 +96,10 @@
         <div class="workspace">
             <section class="composer-column" id="sourcePanel" aria-labelledby="sourceHeading">
                 <header class="source-heading">
-                    <h2 id="sourceHeading">Новая встреча</h2>
-                    <div class="segmented-control" id="inputTabs" role="tablist" aria-label="Источник ввода">
+                    <h2 id="sourceHeading">Запись встречи</h2>
+                    <div class="segmented-control" id="inputTabs" role="tablist" aria-label="Источник встречи">
                         <span class="segmented-pill" aria-hidden="true"></span>
-                        <button type="button" class="segmented-button" role="tab" aria-selected="true" aria-controls="recordPanel" data-mode="record" id="modeRecord"><svg class="icon" aria-hidden="true"><use href="#i-microphone"></use></svg><span>Звонки</span></button>
+                        <button type="button" class="segmented-button" role="tab" aria-selected="true" aria-controls="recordPanel" data-mode="record" id="modeRecord"><svg class="icon" aria-hidden="true"><use href="#i-microphone"></use></svg><span>Запись</span></button>
                         <button type="button" class="segmented-button" role="tab" aria-selected="false" aria-controls="uploadPanel" tabindex="-1" data-mode="upload" id="modeUpload"><svg class="icon" aria-hidden="true"><use href="#i-files"></use></svg><span>Файлы</span></button>
                         <button type="button" class="segmented-button" role="tab" aria-selected="false" aria-controls="textPanel" tabindex="-1" data-mode="text" id="modeText"><svg class="icon" aria-hidden="true"><use href="#i-text"></use></svg><span>Текст</span></button>
                     </div>
@@ -106,7 +113,7 @@
                                     <canvas class="voice-ribbon" aria-hidden="true"></canvas>
                                     <div class="call-voice-control">
                                         <span class="call-voice-ring" aria-hidden="true"></span>
-                                        <button type="button" class="call-voice-button" id="callRecordBtn" data-face="mic" aria-label="Начать запись звонка" title="Начать запись звонка">
+                                        <button type="button" class="call-voice-button" id="callRecordBtn" data-face="mic" aria-label="Начать запись" title="Начать запись">
                                             <svg class="icon" data-icon="mic" aria-hidden="true"><use href="#i-microphone"></use></svg>
                                             <span class="call-voice-stop" data-icon="stop" aria-hidden="true"></span>
                                             <svg class="icon" data-icon="play" aria-hidden="true"><use href="#i-player-play"></use></svg>
@@ -120,7 +127,7 @@
                                         <div class="call-waveform-bars call-waveform-played"></div>
                                     </div>
                                     <span id="callCaptureCaption" role="status">Готово к записи</span>
-                                    <button type="button" id="callPauseBtn" class="btn btn-quiet btn-small" hidden><svg class="icon" aria-hidden="true"><use href="#i-player-pause"></use></svg><span>Пауза записи</span></button>
+                                    <button type="button" id="callPauseBtn" class="btn btn-quiet btn-small" hidden><svg class="icon" aria-hidden="true"><use href="#i-player-pause"></use></svg><span>Пауза</span></button>
                                 </div>
                                 <div class="recording-devices">
                                     <div class="recording-microphone">
@@ -135,35 +142,44 @@
                                 </div>
                                 <div class="recording-status" id="recordingStatus" role="status"></div>
                                 <audio id="audioPlayback" preload="metadata" hidden></audio>
-                                <div class="recording-status dictation-status" id="nativeDictationStatus" role="status"></div>
+                                <div class="dictation-entry"><button type="button" class="btn btn-quiet btn-small" id="dictationBtn" title="Локальная диктовка в буфер обмена">Диктовка</button><span>С микрофона в буфер обмена</span></div><div class="recording-status dictation-status" id="nativeDictationStatus" role="status"></div>
                             </div>
                         </div>
 
                         <div class="mode-panel" id="uploadPanel" role="tabpanel" aria-labelledby="modeUpload" hidden data-panel="upload">
                             <label class="visually-hidden" for="audioInput">Файлы</label>
                             <div class="file-picker">
-                                <input type="file" id="audioInput" accept=".ogg,.oga,.opus,.mp3,.wav,.m4a,.aac,.flac,.webm,.mp4,.mov,.m4v,.avi,.mkv,.mka,.aiff,.aif,.caf,.txt,.md,text/plain" class="visually-hidden" />
-                                <button type="button" class="file-picker-button" id="audioBrowseBtn"><svg class="icon" aria-hidden="true"><use href="#i-file-upload"></use></svg>Выбрать файл</button>
-                                <div class="file-info" id="fileInfo">Файл не выбран</div>
-                                <div class="file-hint">или перетащите файл сюда<br>Аудио, видео (MP4, MOV, WebM…) или текст (TXT, MD)</div>
+                                <input type="file" id="audioInput" tabindex="-1" multiple accept=".ogg,.oga,.opus,.mp3,.wav,.m4a,.aac,.flac,.webm,.mp4,.mov,.m4v,.avi,.mkv,.mka,.aiff,.aif,.caf,.txt,.md,text/plain" class="visually-hidden" />
+                                <button type="button" class="file-picker-button" id="audioBrowseBtn"><svg class="icon" aria-hidden="true"><use href="#i-file-upload"></use></svg>Выбрать файлы</button>
+                                <div class="file-info" id="fileInfo" role="status"></div>
+                                <div class="file-hint">Перетащите сюда аудио, видео или один текстовый файл (TXT, MD)</div>
                             </div>
                         </div>
 
+                        <div id="importQueue" hidden></div>
                         <div class="mode-panel" id="textPanel" role="tabpanel" aria-labelledby="modeText" hidden data-panel="text">
                             <label class="visually-hidden" for="textInput">Текст встречи</label>
-                            <textarea id="textInput" placeholder="Вставьте сюда текст встречи…" rows="10"></textarea>
+                            <textarea id="textInput" placeholder="Вставьте текст встречи…" rows="10"></textarea>
                         </div>
                     </div>
 
                     <section class="action-area" id="analysisActions" aria-label="Запуск анализа" hidden>
-                        <p id="cleanupNotice" class="cleanup-notice" role="status" hidden>Включена облачная правка. Текст отправится ИИ-провайдеру даже при выборе «Только расшифровать».</p>
-                        <div class="action-row"><button type="button" id="analyzeBtn" class="btn btn-primary" disabled><svg class="icon" aria-hidden="true"><use href="#i-sparkles"></use></svg>Анализировать</button><button type="button" id="transcribeOnlyBtn" class="btn btn-quiet" hidden disabled>Только расшифровать</button><button type="button" id="clearBtn" class="btn btn-quiet">Очистить</button></div>
+                        <p id="cleanupNotice" class="cleanup-notice" role="status" hidden>Для итогов исправим текст расшифровки.</p>
+                        <p class="processing-route" id="processingRoute" role="status"></p>
+                        <div class="action-row">
+                            <button type="button" id="analyzeBtn" class="btn btn-primary" disabled><svg class="icon" aria-hidden="true"><use href="#i-sparkles"></use></svg><span id="analyzeLabel">Расшифровать и подвести итоги</span></button>
+                            <button type="button" id="clearBtn" class="btn btn-quiet">Очистить</button>
+                        </div>
+                        <div class="transcript-actions" role="group" aria-label="Только расшифровка">
+                            <button type="button" id="transcribeOnlyBtn" class="btn btn-quiet" hidden disabled>Расшифровать без правок</button>
+                            <button type="button" id="correctedTranscriptBtn" class="btn btn-quiet" hidden disabled>Расшифровать и исправить</button>
+                        </div>
                     </section>
                 </div>
 
                 <div class="source-settings">
                     <div class="setting-group">
-                        <label for="analysisType">Тип анализа</label>
+                        <label for="analysisType">Шаблон итогов</label>
                         <select id="analysisType"></select>
                     </div>
                     <fieldset class="call-participants" id="callParticipants">
@@ -183,7 +199,9 @@
 
             <section class="results-column" aria-label="Результат анализа">
                 <section class="workspace-card chat-card" id="resultsSection" style="display: none;">
-                    <div class="result-heading"><div><div class="result-title-row"><h2 id="resultTitle">Идёт анализ…</h2><button type="button" class="icon-button icon-button-small is-hidden" id="renameResultBtn" title="Переименовать" aria-label="Переименовать анализ"><svg class="icon" aria-hidden="true"><use href="#i-pencil"></use></svg></button></div><div class="result-model-meta" id="analysisMeta"></div></div></div>
+                    <div class="result-heading"><div><div class="result-title-row"><h2 id="resultTitle">Идёт анализ…</h2><button type="button" class="icon-button icon-button-small is-hidden" id="renameResultBtn" title="Переименовать" aria-label="Переименовать встречу"><svg class="icon" aria-hidden="true"><use href="#i-pencil"></use></svg></button></div><div class="result-model-meta" id="analysisMeta"></div></div>
+                        <button type="button" class="btn btn-quiet btn-small" id="backToQueue" hidden>К очереди</button>
+                    </div>
                     <div class="analysis-warnings" id="analysisWarnings" style="display: none;" role="status"></div>
                     <div class="meeting-player" data-mode="idle" hidden>
                         <canvas class="voice-ribbon" aria-hidden="true"></canvas>

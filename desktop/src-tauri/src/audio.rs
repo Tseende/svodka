@@ -1,4 +1,5 @@
 mod journal;
+mod long_call;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use journal::Journal;
 use serde::Serialize;
@@ -149,8 +150,14 @@ pub(crate) struct CaptureContext {
     pub(crate) speaker_layout: &'static str,
 }
 
+// Single short recordings keep their existing lifecycle. Large meetings render
+// one bounded WAV at a time; the durable PCM is retained until all parts commit.
+enum RecordingFile {
+    Single(tempfile::NamedTempFile),
+    Split(Vec<long_call::Part>),
+}
 struct Recorded {
-    file: tempfile::NamedTempFile,
+    file: RecordingFile,
     duration_ms: u64,
     partial: bool,
     channels: u16,
@@ -175,6 +182,8 @@ pub struct RecordingStatus {
 #[derive(Serialize)]
 pub struct RecordingResult {
     recording_id: String,
+    part_count: usize,
+    part_ids: Vec<String>,
     duration_ms: u64,
     partial: bool,
     capture_channels: u16,
@@ -426,29 +435,35 @@ fn finish_capture(
     capture: Option<(&Journal, CallPreferences)>,
     recorded: Recorded,
 ) -> Result<RecordingResult, String> {
-    let id = capture.map_or_else(uuid::Uuid::new_v4, |(j, _)| j.id);
-    if let Some((journal, preferences)) = capture {
-        let context = preferences.capture_context(recorded.channels, recorded.system_audio_present);
+    let part_ids = if let Some((journal, preferences)) = capture {
         let store = state.draft_store()?.ok_or_else(|| journal.failure())?;
         journal
-            .publish(
+            .publish_recorded(
                 &store,
                 recorded.file,
                 recorded.duration_ms,
                 recorded.partial,
-                &context,
+                preferences,
+                recorded.system_audio_present,
             )
-            .map_err(|_| journal.failure())?;
+            .map_err(|_| journal.failure())?
     } else {
+        let RecordingFile::Single(file) = recorded.file else {
+            return Err("Invalid dictation capture".into());
+        };
+        let id = uuid::Uuid::new_v4();
         state
             .0
             .inner
             .lock()
             .map_err(|e| e.to_string())?
-            .last_dictation = Some((id, Arc::new(recorded.file)));
-    }
+            .last_dictation = Some((id, Arc::new(file)));
+        vec![id.to_string()]
+    };
     Ok(RecordingResult {
-        recording_id: id.to_string(),
+        recording_id: part_ids[0].clone(),
+        part_count: part_ids.len(),
+        part_ids,
         duration_ms: recorded.duration_ms,
         partial: recorded.partial,
         capture_channels: recorded.channels,
@@ -981,6 +996,15 @@ fn capture_inner(
         log::warn!("Keeping partial audio recording: {error}");
     }
     if meeting {
+        // After a crash the raw tracks, rather than a UI timer, define the
+        // recovery timeline. Preserve trailing silence too before splitting.
+        if frames > long_call::SINGLE_LIMIT
+            && mic.file.metadata().map_err(|e| e.to_string())?.len() / 2 < frames
+        {
+            mic.file
+                .set_len(frames.checked_mul(2).ok_or("Invalid meeting length")?)
+                .map_err(|e| e.to_string())?;
+        }
         mic.file.sync_all().map_err(|e| e.to_string())?;
         sys.file.sync_all().map_err(|e| e.to_string())?;
     }
@@ -1000,13 +1024,54 @@ fn assemble_wav(
     partial: bool,
     journal: Option<&Journal>,
 ) -> Result<Recorded, String> {
+    assemble_wav_with_limits(
+        mic,
+        sys,
+        frames,
+        partial,
+        journal,
+        long_call::SINGLE_LIMIT,
+        long_call::PART_FRAMES,
+    )
+}
+
+fn assemble_wav_with_limits(
+    mic: &mut std::fs::File,
+    sys: &mut std::fs::File,
+    frames: u64,
+    partial: bool,
+    journal: Option<&Journal>,
+    single_limit: u64,
+    part_frames: u64,
+) -> Result<Recorded, String> {
+    if let Some(j) = journal.filter(|_| frames > single_limit) {
+        return long_call::render(j, mic, sys, frames, partial, part_frames);
+    }
+    let (file, system_audio_present) = write_wav_range(mic, sys, 0, frames, journal)?;
+    Ok(Recorded {
+        file: RecordingFile::Single(file),
+        duration_ms: frames * 1000 / 48000,
+        partial,
+        channels: if journal.is_some() { 2 } else { 1 },
+        system_audio_present,
+    })
+}
+
+fn write_wav_range(
+    mic: &mut std::fs::File,
+    sys: &mut std::fs::File,
+    start: u64,
+    frames: u64,
+    journal: Option<&Journal>,
+) -> Result<(tempfile::NamedTempFile, bool), String> {
     let meeting = journal.is_some();
     let channels = if meeting { 2 } else { 1 };
     if frames > u64::from(u32::MAX - 36) / (2 * u64::from(channels)) {
         return Err("Recording exceeds the WAV size limit".into());
     }
-    mic.rewind().map_err(|e| e.to_string())?;
-    sys.rewind().map_err(|e| e.to_string())?;
+    let pos = start.checked_mul(2).ok_or("Invalid PCM offset")?;
+    mic.seek(SeekFrom::Start(pos)).map_err(|e| e.to_string())?;
+    sys.seek(SeekFrom::Start(pos)).map_err(|e| e.to_string())?;
     let file = match journal {
         Some(j) => j.staging()?,
         None => tempfile::Builder::new()
@@ -1050,13 +1115,7 @@ fn assemble_wav(
         remaining -= count;
     }
     writer.finalize().map_err(|e| e.to_string())?;
-    Ok(Recorded {
-        file,
-        duration_ms: frames * 1000 / 48000,
-        partial,
-        channels,
-        system_audio_present: system_signal.has_signal(),
-    })
+    Ok((file, system_signal.has_signal()))
 }
 
 /// Same 100 ms RMS rule used by call review, calculated while assembling WAV
@@ -1353,7 +1412,7 @@ mod tests {
             let mut file = tempfile::NamedTempFile::new().unwrap();
             file.write_all(b"synthetic-only").unwrap();
             Recorded {
-                file,
+                file: RecordingFile::Single(file),
                 duration_ms: 17,
                 partial: false,
                 channels: 2,
@@ -1417,7 +1476,7 @@ mod tests {
                 writer.write_sample(0_i16).unwrap();
                 writer.finalize().unwrap();
                 Ok(Recorded {
-                    file,
+                    file: RecordingFile::Single(file),
                     duration_ms: 1,
                     partial: true,
                     channels: 2,
@@ -1650,4 +1709,13 @@ mod tests {
         assert_eq!(&samples[51..483], &[0; 432]);
         assert_eq!(&samples[483..], &[8191; 48]);
     }
+}
+
+#[cfg(test)]
+pub(crate) fn seed_test_dictation(
+    state: &AudioState,
+    id: uuid::Uuid,
+    file: tempfile::NamedTempFile,
+) {
+    state.0.inner.lock().unwrap().last_dictation = Some((id, Arc::new(file)));
 }

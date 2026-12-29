@@ -323,12 +323,19 @@ fn offline_media_transcription_over_http() {
             .map(|s| s["text"].as_str().unwrap()).collect::<Vec<_>>().join(" ");
         assert!(!text.is_empty());
         assert_eq!(dictation["transcription"], text);
+        let folder: Value = client.post(format!("{url}/api/folders"))
+            .bearer_auth("test-token").json(&json!({"name":"Образцы"})).send().await.unwrap()
+            .error_for_status().unwrap().json().await.unwrap();
+        client.put(format!("{url}/api/library")).bearer_auth("test-token")
+            .json(&json!({"mcp":false,"retain_audio":true,"shared":[]}))
+            .send().await.unwrap().error_for_status().unwrap();
         let endpoint = format!("{url}/api/analyze_audio/jobs");
         let started = client.post(&endpoint)
             .bearer_auth("test-token")
             .multipart(multipart::Form::new()
                 .text("transcription_mode", "local")
                 .text("transcribe_only", "true")
+                .text("batch", "true").text("folder_id",folder["id"].to_string())
                 .part("file", multipart::Part::bytes(fixture).file_name("01-mono.ogg")))
             .send().await.unwrap();
         assert_eq!(started.status(), 202);
@@ -349,6 +356,18 @@ fn offline_media_transcription_over_http() {
             }
         };
         assert_eq!(corrected["progress"]["phase"], "formatting");
+        assert_eq!(corrected["metadata"]["playback"],true);
+        let history=format!("{url}/api/history/{}",corrected["history_id"]);
+        let preview=client.get(format!("{history}/audio")).bearer_auth("test-token")
+            .send().await.unwrap().error_for_status().unwrap();
+        assert_eq!(preview.headers()["content-type"],"audio/mpeg");
+        assert!(preview.bytes().await.unwrap().len()>1024);
+        client.post(format!("{history}/edit")).bearer_auth("test-token")
+            .json(&json!({"revision":0,"action":"change","index":0,"speaker":"Анна","text":"Тестовый фрагмент"}))
+            .send().await.unwrap().error_for_status().unwrap();
+        let saved:Value=client.get(&history).bearer_auth("test-token").send().await.unwrap().json().await.unwrap();
+        assert_eq!(saved["analysis"]["folder_id"],folder["id"]);
+        assert!(saved["analysis"]["transcription"].as_str().unwrap().contains("Анна: Тестовый фрагмент"));
         assert!(matches!(
             corrected["progress"]["speakers"].as_str(),
             Some("done" | "error")

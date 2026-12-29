@@ -47,7 +47,7 @@ test('dictation polls the recorded audio job and copies only its own transcript'
     ['/api/analyze_audio/jobs/dictation-job', 'GET'],
   ]);
   assert.deepEqual(JSON.parse(requests[0][1].body), {
-    transcription_mode: 'local', source_kind: 'dictation', transcribe_only: 'true',
+    transcription_mode: 'local', source_kind: 'dictation', transcribe_only: 'true', cleanup_transcript:'false',
   });
   assert.deepEqual(commands.map(([name]) => name), [
     'prepare_dictation_paste', 'start_recording', 'stop_recording', 'complete_dictation', 'discard_recording',
@@ -208,4 +208,18 @@ test('native start captures the selected count before any stop, and uses the per
   assert.equal(args[0].speakerLayout, undefined);
   await context.toggleCallRecording();
   assert.equal(context.recordedSpeakerLayout, 'mixed');
+});
+
+test('split recording archives each part and explains where the other parts are',async()=>{
+ const {context,elements}=callRecordingContext(wave(1000,1000));
+ const original=context.window.__openSpeekInvoke;
+ const archived=[];
+ context.window.__openSpeekInvoke=async(name,args)=>{
+   if(name==='stop_recording')return {recording_id:'first',part_count:2,part_ids:['first','second']};
+   if(name==='archive_recording'){archived.push(args.recordingId);return;}
+   return original(name,args);
+ };
+ await context.toggleCallRecording(); await context.toggleCallRecording();
+ assert.deepEqual(archived,['first','second']);
+ assert.match(elements.recordingStatus.textContent,/2 частях.*черновик/i);
 });

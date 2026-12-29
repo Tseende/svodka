@@ -32,6 +32,10 @@ impl Journal {
         self.dir.join(format!("{}.{suffix}", self.id))
     }
 
+    pub(super) fn part_path(&self, id: Uuid) -> PathBuf {
+        self.dir.join(format!("{id}.wav"))
+    }
+
     pub fn tracks(&self, store: &Store) -> Result<(Track, Track), String> {
         let mic = open_track(self.path("mic.pcm"), false)?;
         let sys = open_track(self.path("sys.pcm"), false)?;
@@ -98,7 +102,64 @@ impl Journal {
         }
     }
 
+    pub(super) fn publish_recorded(
+        &self,
+        store: &Store,
+        file: RecordingFile,
+        duration: u64,
+        partial: bool,
+        prefs: CallPreferences,
+        system_audio: bool,
+    ) -> Result<Vec<String>, String> {
+        match file {
+            RecordingFile::Single(file) => {
+                self.publish(
+                    store,
+                    file,
+                    duration,
+                    partial,
+                    &prefs.capture_context(2, system_audio),
+                )?;
+                Ok(vec![self.id.to_string()])
+            }
+            RecordingFile::Split(parts) => {
+                let rows: Vec<_> = parts
+                    .iter()
+                    .map(|p| {
+                        (
+                            p.id,
+                            p.duration_ms,
+                            prefs.capture_context(2, p.system_audio),
+                        )
+                    })
+                    .collect();
+                store
+                    .register_capture_parts(self.id, &rows, partial, self.recovered)
+                    .map_err(error)?;
+                if self.cleanup(store).is_err() {
+                    log::warn!("Raw track cleanup will be retried on restart");
+                }
+                Ok(parts.iter().map(|p| p.id.to_string()).collect())
+            }
+        }
+    }
+
     fn recover(&self, store: &Store, prefs: CallPreferences) -> Result<(), String> {
+        self.recover_with_limits(
+            store,
+            prefs,
+            long_call::SINGLE_LIMIT,
+            long_call::PART_FRAMES,
+        )
+    }
+
+    fn recover_with_limits(
+        &self,
+        store: &Store,
+        prefs: CallPreferences,
+        maximum: u64,
+        chunk: u64,
+    ) -> Result<(), String> {
         // A crash between publishing the WAV and committing SQLite only needs
         // registration. Never overwrite an unexpected file.
         let wav = self.path("wav");
@@ -163,18 +224,21 @@ impl Journal {
                 fs::remove_file(entry.path()).map_err(error)?;
             }
         }
-        let recorded = assemble_wav(&mut mic, &mut sys, frames, true, Some(self))?;
-        self.publish(
+        let recorded =
+            assemble_wav_with_limits(&mut mic, &mut sys, frames, true, Some(self), maximum, chunk)?;
+        self.publish_recorded(
             store,
             recorded.file,
             recorded.duration_ms,
             true,
-            &prefs.capture_context(2, recorded.system_audio_present),
+            prefs,
+            recorded.system_audio_present,
         )
+        .map(|_| ())
     }
 }
 
-fn regular(path: &std::path::Path) -> Result<bool, String> {
+pub(super) fn regular(path: &std::path::Path) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_file() => Ok(true),
         Ok(_) => Err("Invalid recovery file".into()),
@@ -232,6 +296,67 @@ mod tests {
             track.lock().unwrap().file.sync_all().unwrap();
         }
         journal
+    }
+
+    #[test]
+    fn oversized_restart_publishes_all_frames_in_numbered_drafts_without_duplicates() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = database(dir.path());
+        let prefs = CallPreferences::new(Some(4), None);
+        let journal = Journal::begin(&store, prefs).unwrap();
+        let (mic, sys) = journal.tracks(&store).unwrap();
+        drop((mic, sys));
+        let input: Vec<i16> = (1..=15).collect();
+        fs::write(
+            journal.path("mic.pcm"),
+            input
+                .iter()
+                .flat_map(|x| x.to_le_bytes())
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        fs::write(
+            journal.path("sys.pcm"),
+            input
+                .iter()
+                .take(11)
+                .flat_map(|x| (-x).to_le_bytes())
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        let db = rusqlite::Connection::open(dir.path().join("history.db")).unwrap();
+        db.execute_batch("CREATE TRIGGER fail_second BEFORE INSERT ON recording_drafts WHEN (SELECT count(*) FROM recording_drafts)>0 BEGIN SELECT RAISE(ABORT,'disk full'); END;").unwrap();
+        assert!(journal.recover_with_limits(&store, prefs, 10, 6).is_err());
+        assert!(store.list_recording_drafts().unwrap().is_empty());
+        assert!(journal.path("mic.pcm").exists());
+        db.execute_batch("DROP TRIGGER fail_second").unwrap();
+        journal.recover_with_limits(&store, prefs, 10, 6).unwrap();
+        assert_eq!(restore(&store).unwrap(), 0);
+        let mut rows = store.list_recording_drafts().unwrap();
+        rows.sort_by(|a, b| {
+            a["last_error_message"]
+                .as_str()
+                .cmp(&b["last_error_message"].as_str())
+        });
+        assert_eq!(rows.len(), 3);
+        let mut stereo = vec![];
+        for (i, row) in rows.iter().enumerate() {
+            assert_eq!(row["last_error_message"], format!("Часть {} из 3", i + 1));
+            let path = store
+                .draft_audio_path(row["id"].as_str().unwrap())
+                .unwrap()
+                .unwrap();
+            let mut reader = hound::WavReader::open(path).unwrap();
+            assert!(reader.duration() <= 6);
+            stereo.extend(reader.samples::<i16>().map(Result::unwrap));
+        }
+        let expected: Vec<i16> = input
+            .iter()
+            .flat_map(|x| [*x, if *x <= 11 { -*x } else { 0 }])
+            .collect();
+        assert_eq!(stereo, expected);
+        assert!(store.capture_journal().unwrap().is_empty());
+        assert!(!journal.path("mic.pcm").exists());
     }
 
     #[test]

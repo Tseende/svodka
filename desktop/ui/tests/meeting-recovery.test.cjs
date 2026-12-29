@@ -39,6 +39,33 @@ function harness(overrides={}) {
     vm.runInContext(source('modules/recovery') + '\n' + ['runAnalysis','analyzeAudio','submitAudioJob','pollAudioJob'].map(fn).join('\n'), ctx);
     return {ctx, nodes, calls,prompts,notes,shown,failures,settings};
 }
+test('a failed text analysis returns to the intact, focused draft',async()=>{
+    const actions = [];
+    const textInput = {value:'Несохранённая мысль', focus:()=>actions.push('focus')};
+    const {ctx,failures}=harness({
+        textInput, hideResults:()=>actions.push('hide'), setInputMode:mode=>actions.push(mode),
+        analyzeText:async()=>{throw new Error('Выберите модель');},
+        showError:message=>actions.push(message),
+    });
+    await ctx.runAnalysis({source:{label:'Текст'},textAnalysis:true,text:textInput.value});
+    assert.deepEqual(actions,['hide','text','Ошибка анализа: Выберите модель','focus']);
+    assert.equal(textInput.value,'Несохранённая мысль');
+    assert.equal(ctx.analysisInProgress,false);
+    assert.deepEqual(failures,[]);
+});
+test('declining audio consent returns to the selected file without a failure',async()=>{
+    const file = {name:'доклад.mp3'}, modes=[];
+    const {ctx,failures}=harness({
+        selectedUploadFile:file,hideResults:noop,setInputMode:mode=>modes.push(mode),
+        showError:assert.fail,
+    });
+    ctx.analyzeAudio=async()=>{throw new DOMException('Отмена','ConsentCancelled');};
+    await ctx.runAnalysis({source:{label:file.name},uploadedFile:file});
+    assert.deepEqual(modes,['upload']);
+    assert.equal(ctx.selectedUploadFile,file);
+    assert.equal(ctx.analysisInProgress,false);
+    assert.deepEqual(failures,[]);
+});
 test('restoring unfinished calls is read-only and old cloud intent never arms a retry',async()=>{
     const opened=[], {ctx,nodes,calls,prompts}=harness({loadAnalysisDetail:id=>opened.push(id)});
     await ctx.loadRecoveryDrafts();
@@ -383,4 +410,38 @@ test('a disconnect during polling resumes the same local job without resending t
     assert.equal(submissions,1);
     assert.equal(shown[0].history_id,44);
     assert.equal(prompts.length,0);
+});
+
+test('Ollama keeps the exact local route for report and chat without skipping cloud consent', async () => {
+    const {ctx,settings,prompts} = harness();
+    const local = {provider:'ollama',model:'llama3.1:8b',endpoint:'http://127.0.0.1:11434/api/chat',revision:'local'};
+    settings.analysis_route = settings.chat_route = local;
+    assert.equal(await ctx.confirmTextDestination('Отчёт'), local);
+    assert.equal(await ctx.confirmTextDestination('Чат', {routeKey:'chat_route'}), local);
+    await assert.rejects(ctx.confirmTextDestination('Отчёт', {stillCurrent:()=>false}), /изменилась/);
+    assert.equal(prompts.length, 0);
+    settings.analysis_route = route;
+    assert.equal(await ctx.confirmTextDestination('Отчёт'), route);
+    assert.equal(prompts.length, 1);
+});
+
+test('audio copy pending offers local retention only and keeps the text when discarded',async()=>{
+ const pending={...localDraft,state:'audio_copy_pending'};
+ const {ctx,nodes,calls}=harness({fetch:async(url,init={})=>{calls.push([url,init]);return url.endsWith('/retain')?new Response(null,{status:204}):Response.json({drafts:[pending]});},loadAnalysisDetail:noop});
+ await ctx.loadRecoveryDrafts();
+ const ui=nodes.recoveryDrafts.all(), name=s=>ui.find(n=>n.textContent===s);
+ assert.ok(name('Сохранить копию аудио'));
+ assert.ok(!name('Повторить локально')&&!name('В облаке…'));
+ assert.match(ctx.deletionNotice(pending),/текст останется/i);
+ await name('Сохранить копию аудио').events.click();
+ assert.ok(calls.some(([url,o])=>url.endsWith('/retain')&&o.method==='POST'));
+});
+
+test('split recording numbers are visible even when the draft is collapsed',async()=>{
+ const split={...localDraft,state:'saved',last_error_code:'capture_split_recovered',last_error_message:'Часть 2 из 3'};
+ const {ctx,nodes}=harness({fetch:async()=>Response.json({drafts:[split]})});
+ await ctx.loadRecoveryDrafts();
+ const summary=nodes.recoveryDrafts.all().find(n=>n.tag==='summary');
+ assert.ok(summary.children.some(n=>n.textContent.includes('Часть 2 из 3')));
+ assert.ok(summary.children.some(n=>/Восстановлено/.test(n.textContent)));
 });

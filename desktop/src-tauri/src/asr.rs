@@ -9,7 +9,10 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 
@@ -191,31 +194,49 @@ impl AsrService {
         }
         Ok(())
     }
-    pub fn transcribe(
+    #[cfg(all(test, feature = "asr-e2e"))]
+    pub fn transcribe(&self, path: &Path, is_stereo: bool) -> Result<Transcription, String> {
+        self.transcribe_cancelable(path, is_stereo, Arc::new(AtomicBool::new(false)))
+    }
+    pub fn transcribe_cancelable(
         &self,
         path: &Path,
         is_stereo: bool,
+        cancel: Arc<AtomicBool>,
     ) -> Result<Transcription, String> {
         self.prepare()?;
+        if cancel.load(Ordering::Acquire) {
+            return Err("Обработка отменена.".into());
+        }
         let mut guard = self.recognizer.lock().map_err(|e| e.to_string())?;
         let runtime = self.runtime_path();
         if let Some(device) = gpu_device().filter(|_| guard.is_none()) {
             // Once a worker fails, reuse the CPU sessions for subsequent recordings.
-            match self.recognize_on_gpu(path, is_stereo, &runtime) {
-                Ok(result) => return Ok(Transcription {
-                    segments: result.segments,
-                    partial: result.partial,
-                    device,
-                }),
+            match self.recognize_on_gpu(path, is_stereo, &runtime, &cancel) {
+                Ok(result) => {
+                    return Ok(Transcription {
+                        segments: result.segments,
+                        partial: result.partial,
+                        device,
+                    })
+                }
                 Err(error) => log::warn!("GigaAM {device} failed; retrying on CPU: {error}"),
             }
+        }
+        if cancel.load(Ordering::Acquire) {
+            return Err("Обработка отменена.".into());
         }
         if guard.is_none() {
             init_runtime(&runtime)?;
             *guard = Some(Recognizer::new(&self.directory, "cpu", &runtime)?);
         }
-        let result =
-            Self::recognize_file(&self.ffmpeg, path, is_stereo, guard.as_mut().unwrap())?;
+        let result = Self::recognize_file(
+            &self.ffmpeg,
+            path,
+            is_stereo,
+            guard.as_mut().unwrap(),
+            cancel,
+        )?;
         Ok(Transcription {
             segments: result.segments,
             partial: result.partial,
@@ -247,6 +268,7 @@ impl AsrService {
         path: &Path,
         is_stereo: bool,
         runtime: &Path,
+        cancel: &AtomicBool,
     ) -> Result<Recognition, String> {
         let dir = tempfile::tempdir().map_err(|error| error.to_string())?;
         let output = dir.path().join("segments.json");
@@ -264,7 +286,7 @@ impl AsrService {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x08000000);
         }
-        run_gpu_command(&mut command, &output, Duration::from_secs(1800))
+        run_gpu_command(&mut command, &output, Duration::from_secs(1800), cancel)
     }
 
     fn recognize_file(
@@ -272,6 +294,35 @@ impl AsrService {
         path: &Path,
         is_stereo: bool,
         recognizer: &mut Recognizer,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<Recognition, String> {
+        let options = Arc::new(ort::session::RunOptions::new().map_err(|e| e.to_string())?);
+        let done = Arc::new(AtomicBool::new(false));
+        // ORT supports terminating an active Run from another thread.
+        let (options_for_worker, done_for_worker, cancel_for_worker) =
+            (options.clone(), done.clone(), cancel.clone());
+        let watcher = std::thread::spawn(move || {
+            while !done_for_worker.load(Ordering::Acquire) {
+                if cancel_for_worker.load(Ordering::Acquire) {
+                    let _ = options_for_worker.terminate();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let result =
+            Self::recognize_file_inner(ffmpeg, path, is_stereo, recognizer, &cancel, &options);
+        done.store(true, Ordering::Release);
+        let _ = watcher.join();
+        result
+    }
+    fn recognize_file_inner(
+        ffmpeg: &Path,
+        path: &Path,
+        is_stereo: bool,
+        recognizer: &mut Recognizer,
+        cancel: &Arc<AtomicBool>,
+        options: &ort::session::RunOptions,
     ) -> Result<Recognition, String> {
         let mut segments = Vec::new();
         let mut channel_error = None;
@@ -280,6 +331,9 @@ impl AsrService {
         } else {
             vec![None]
         } {
+            if cancel.load(Ordering::Acquire) {
+                return Err("Обработка отменена.".into());
+            }
             let result = (|| -> Result<(), String> {
                 let mut command = Command::new(ffmpeg);
                 command
@@ -307,10 +361,16 @@ impl AsrService {
                     .stdout
                     .take()
                     .ok_or("Не удалось прочитать аудио для локальной расшифровки.")?;
-                let (cancel, cancelled) = std::sync::mpsc::channel();
+                let cancel_inference = cancel.clone();
+                let (abort_ffmpeg, cancelled) = std::sync::mpsc::channel();
                 let watchdog = std::thread::spawn(move || {
                     let deadline = std::time::Instant::now() + Duration::from_secs(1800);
                     loop {
+                        if cancel_inference.load(Ordering::Acquire) {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            return Err("Обработка отменена.".into());
+                        }
                         match child.try_wait() {
                             Ok(Some(status)) => return Ok(status),
                             Err(error) => {
@@ -358,7 +418,7 @@ impl AsrService {
                             .map(|p| i16::from_le_bytes(*p) as f32 / 32768.0)
                             .collect();
                         if samples.len() >= 512 && samples.iter().any(|&v| v != 0.0) {
-                            for (start, end, text) in recognizer.recognize(&samples)? {
+                            for (start, end, text) in recognizer.recognize(&samples, options)? {
                                 if !text.is_empty() {
                                     segments.push(Segment {
                                         start: (offset + start) as f64 / RATE as f64,
@@ -376,7 +436,7 @@ impl AsrService {
                 })();
                 drop(stdout);
                 if result.is_err() {
-                    let _ = cancel.send(());
+                    let _ = abort_ffmpeg.send(());
                 }
                 let status = watchdog
                     .join()
@@ -392,12 +452,18 @@ impl AsrService {
                 channel_error = Some(error);
             }
         }
+        if cancel.load(Ordering::Acquire) {
+            return Err("Обработка отменена.".into());
+        }
         if segments.is_empty() {
             if let Some(error) = channel_error {
                 return Err(error);
             }
         }
-        Ok(Recognition { segments, partial: channel_error.is_some() })
+        Ok(Recognition {
+            segments,
+            partial: channel_error.is_some(),
+        })
     }
 }
 
@@ -417,11 +483,13 @@ fn run_gpu_command(
     command: &mut Command,
     output: &Path,
     timeout: Duration,
+    cancel: &AtomicBool,
 ) -> Result<Recognition, String> {
-    let status = crate::process::run_command(
+    let status = crate::process::run_command_cancelable(
         command,
         timeout,
         "Не удалось завершить GigaAM на ускорителе.",
+        cancel,
     )?;
     if !status.success() {
         return Err(format!(
@@ -446,8 +514,13 @@ pub(crate) fn run_gpu_worker(args: impl Iterator<Item = OsString>) -> Result<(),
     let runtime = Path::new(runtime);
     init_runtime(runtime)?;
     let mut recognizer = Recognizer::new(Path::new(directory), device, runtime)?;
-    let segments =
-        AsrService::recognize_file(Path::new(ffmpeg), Path::new(input), stereo, &mut recognizer)?;
+    let segments = AsrService::recognize_file(
+        Path::new(ffmpeg),
+        Path::new(input),
+        stereo,
+        &mut recognizer,
+        Arc::new(AtomicBool::new(false)),
+    )?;
     let mut file = File::create(output).map_err(|error| error.to_string())?;
     serde_json::to_writer(&mut file, &segments).map_err(|error| error.to_string())
 }
@@ -583,14 +656,18 @@ impl Recognizer {
             tokens,
         })
     }
-    fn recognize(&mut self, waveform: &[f32]) -> Result<Vec<(usize, usize, String)>, String> {
+    fn recognize(
+        &mut self,
+        waveform: &[f32],
+        options: &ort::session::RunOptions,
+    ) -> Result<Vec<(usize, usize, String)>, String> {
         let mut result = Vec::new();
-        for (start, end) in self.regions(waveform)? {
+        for (start, end) in self.regions(waveform, options)? {
             let clip = &waveform[start..end];
             if clip.len() < 320 {
                 continue;
             }
-            let outputs = self.frontend.run(ort::inputs!["waveforms" => Tensor::from_array(([1,clip.len()], clip.to_vec())).map_err(|e| e.to_string())?, "waveform_lengths" => Tensor::from_array(([1], vec![clip.len() as i64])).map_err(|e| e.to_string())?]).map_err(|e| e.to_string())?;
+            let outputs = self.frontend.run_with_options(ort::inputs!["waveforms" => Tensor::from_array(([1,clip.len()], clip.to_vec())).map_err(|e| e.to_string())?, "waveform_lengths" => Tensor::from_array(([1], vec![clip.len() as i64])).map_err(|e| e.to_string())?],options).map_err(|e| e.to_string())?;
             let (shape, features) = outputs[0]
                 .try_extract_tensor::<f32>()
                 .map_err(|e| e.to_string())?;
@@ -609,7 +686,10 @@ impl Recognizer {
             .map_err(|e| e.to_string())?;
             let outputs = self
                 .model
-                .run(ort::inputs!["features" => features, "feature_lengths" => lengths])
+                .run_with_options(
+                    ort::inputs!["features" => features, "feature_lengths" => lengths],
+                    options,
+                )
                 .map_err(|e| e.to_string())?;
             let (shape, logits) = outputs[0]
                 .try_extract_tensor::<f32>()
@@ -643,7 +723,11 @@ impl Recognizer {
         }
         Ok(result)
     }
-    fn regions(&mut self, audio: &[f32]) -> Result<Vec<(usize, usize)>, String> {
+    fn regions(
+        &mut self,
+        audio: &[f32],
+        options: &ort::session::RunOptions,
+    ) -> Result<Vec<(usize, usize)>, String> {
         let mut state = vec![0f32; 256];
         let mut raw = Vec::new();
         let mut active = false;
@@ -655,7 +739,7 @@ impl Recognizer {
             let context = &audio[context_start..pos];
             frame[64 - context.len()..64].copy_from_slice(context);
             frame[64..64 + chunk.len()].copy_from_slice(chunk);
-            let outputs = self.vad.run(ort::inputs!["input" => Tensor::from_array(([1,576], frame)).map_err(|e| e.to_string())?, "state" => Tensor::from_array(([2,1,128], state)).map_err(|e| e.to_string())?, "sr" => Tensor::from_array(([1], vec![RATE as i64])).map_err(|e| e.to_string())?]).map_err(|e| e.to_string())?;
+            let outputs = self.vad.run_with_options(ort::inputs!["input" => Tensor::from_array(([1,576], frame)).map_err(|e| e.to_string())?, "state" => Tensor::from_array(([2,1,128], state)).map_err(|e| e.to_string())?, "sr" => Tensor::from_array(([1], vec![RATE as i64])).map_err(|e| e.to_string())?],options).map_err(|e| e.to_string())?;
             let (_, probability) = outputs[0]
                 .try_extract_tensor::<f32>()
                 .map_err(|e| e.to_string())?;
@@ -731,6 +815,7 @@ mod tests {
                     .arg(&output),
                 &output,
                 timeout,
+                &AtomicBool::new(false),
             )
         };
         let seconds = Duration::from_secs(2);
@@ -769,7 +854,10 @@ mod tests {
             )
             .unwrap_or_else(|error| panic!("{name}: {error}"));
             assert!(
-                result.segments.iter().any(|segment| !segment.text.is_empty()),
+                result
+                    .segments
+                    .iter()
+                    .any(|segment| !segment.text.is_empty()),
                 "{name}"
             );
         }

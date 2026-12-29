@@ -215,6 +215,7 @@ async fn save(State(state): State<AppState>, form: Multipart) -> ApiResult<Json<
 
 #[derive(Deserialize)]
 struct HistoryQuery {
+    folder_id: Option<i64>,
     oldest: Option<bool>,
     limit: Option<i64>,
     offset: Option<i64>,
@@ -227,11 +228,12 @@ async fn history(
 ) -> ApiResult<Json<Value>> {
     let rows = state
         .database(move |db| {
-            db.get_history(
+            db.history_in(
                 query.limit.unwrap_or(50).clamp(1, 200),
                 query.offset.unwrap_or_default().max(0),
                 query.q.as_deref(),
                 query.oldest.unwrap_or(false),
+                query.folder_id,
             )
         })
         .await?;
@@ -250,10 +252,11 @@ async fn transcript_search(
     }
     let results = state
         .database(move |db| {
-            db.search_transcripts(
+            db.search_in(
                 &text,
                 query.limit.unwrap_or(50).clamp(1, 200),
                 query.offset.unwrap_or_default().max(0),
+                query.folder_id,
             )
         })
         .await?;
@@ -454,9 +457,8 @@ async fn retry_report(
         let tok=token.clone();
         let text=state.database(move|db| db.begin_saved_report(id,&tok)).await?
             .ok_or_else(||ApiError(StatusCode::CONFLICT,"Отчёт уже запрошен, готов или текста больше нет.".into()))?;
-        match tokio::time::timeout(std::time::Duration::from_secs(600),report.execute_saved(&state,&config,&text)).await {
-            Ok(Ok(execution))=>{
-                let meta=report.metadata(&execution);
+        match tokio::time::timeout(std::time::Duration::from_secs(600),report.execute_indexed(&state,&config,id,&text)).await {
+            Ok(Ok((execution,meta)))=>{
                 let (data,content)=(meta.clone(),execution.content.clone());
                 if !state.database(move|db|db.finish_saved_report(id,&token,&content,&data)).await?{
                     return Err(ApiError(StatusCode::CONFLICT,"Запись изменилась.".into()));
@@ -466,6 +468,13 @@ async fn retry_report(
             other=>{
                 let code=if other.is_err(){"timeout"}else{"provider_unavailable"};
                 state.database(move|db|db.fail_saved_report(&token,code)).await?;
+                if config.provider.text_provider == "ollama" {
+                    if let Ok(Err(error)) = other {
+                        if error.0 == StatusCode::SERVICE_UNAVAILABLE {
+                            return Err(error);
+                        }
+                    }
+                }
                 Err(ApiError::unavailable("Отчёт не сформирован. Текст расшифровки сохранён.".into()))
             }
         }
@@ -502,6 +511,14 @@ async fn variant(
         }
     }
 
+    let record = analysis(&app, id).await?;
+    if record["report_stale"] == 1 || record["analysis_result"].as_str().is_none_or(str::is_empty) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Сначала сформируйте отчёт по текущей расшифровке.".into(),
+        ));
+    }
+    let revision = record["revision"].as_i64().unwrap_or_default();
     let confirmed = fields
         .get("confirmed_text_route")
         .and_then(|r| serde_json::from_str(r).ok());
@@ -511,7 +528,6 @@ async fn variant(
     let config = app.settings.config()?;
     let model = config.model(None)?;
     super::require_text_route(&config, &model, confirmed.as_ref())?;
-    let record = analysis(&app, id).await?;
     let result = providers::variant(
         &config.provider,
         kind,
@@ -530,8 +546,14 @@ async fn variant(
         "prompt_version": VARIANT_PROMPT_VERSION
     });
     let row = app
-        .database(move |db| db.save_variant(id, kind, &data))
-        .await?;
+        .database(move |db| db.save_variant(id, kind, revision, &data))
+        .await?
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::CONFLICT,
+                "Встреча изменилась во время обработки. Откройте её заново.".into(),
+            )
+        })?;
     Ok(Json(
         json!({"status":"success","variant":row,"cached":false}),
     ))

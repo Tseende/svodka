@@ -4,7 +4,7 @@ const feedEl = document.getElementById('resultFeed');
 
 (function initFeedEdgeFade() {
     if (!feedEl) return;
-    const fadeDepth = 24;
+    const fadeDepth = 12;
     let frame = 0;
     let previousTop = 0;
     let previousBottom = 0;
@@ -74,6 +74,8 @@ function feedReveal(node) {
     if (!feedEl) return;
     requestAnimationFrame(() => {
         if (!node.isConnected || !node.getClientRects().length) return;
+        if (feedEl.dataset.view === 'report' && node.matches('.msg-user, .chat-reply-wide')
+            && feedEl.querySelector('.review-notice')) return;
         const end = feedEl.scrollHeight - feedEl.clientHeight;
         const top = Math.max(0, node.offsetTop - 12);
         feedEl.scrollTo({ top: Math.min(end, top), behavior: 'smooth' });
@@ -423,11 +425,11 @@ function feedFlash(node) {
 }
 
 // ── Кнопки-подсказки под последним сообщением ────────────────────────────────
-function feedShowChips({ reveal = true } = {}) {
+function feedShowChips({ reveal = true, stale = false } = {}) {
     if (!feedEl) return;
     if (feedChipsEl) feedChipsEl.remove();
     const wrap = feedNode('div', 'feed-chips');
-    const kinds = ['summary', 'deep_dive'];
+    const kinds = stale ? [] : ['summary', 'deep_dive'];
 
     if (feedStats?.available || (feedStats === null && feedSubtitleTiming === 'exact')) kinds.push('stats');
     kinds.forEach((kind) => {
@@ -531,6 +533,7 @@ function feedShowTimedTranscript(body, segments) {
     for (const [index, segment] of segments) {
         const speaker = segment.speaker || (segment.channel === 0 ? 'Микрофон' : segment.channel === 1 ? 'Системный звук' : '');
         const turn = transcriptionTurn(formatHitTime(segment.start_ms), speaker, segment.text);
+        transcriptReview.decorate(turn, index, segment, speaker);
         turn.dataset.segmentIndex = index;
         turn.tabIndex = -1;
         list.appendChild(turn);
@@ -578,6 +581,7 @@ function feedShowTranscription(label = 'Расшифровка') {
     message.classList.add('transcript-message');
     feedVariantEls.transcription = message;
     feedMarkChip('transcription', false);
+    message.reviewReady = transcriptReview.enable(body,feedSubtitleTiming);
     requestAnimationFrame(() => {
         // 0 = the panel is not on screen right now (another view is open): keep the toggle.
         toggle.hidden = body.scrollHeight > 0 && body.scrollHeight <= body.clientHeight + 2;
@@ -781,11 +785,13 @@ function feedStart(text, sub) {
     resultsSection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
-function feedShowReport({ analysis, transcription, metadata, fresh, sourceLabel, sourceSub, exportSource, subtitleTiming, stats = null }) {
+function feedShowReport({ analysis, transcription, metadata, fresh, sourceLabel, sourceSub, exportSource, subtitleTiming, file, stats = null }) {
     if (!fresh) {
         feedReset();
         feedUser(sourceLabel, sourceSub);
+        meetingPlayer.restore(metadata.id, file || importQueue.fileFor(metadata.id),metadata.playback);
     }
+    transcriptReview.set(metadata,metadata.id || exportSource?.id || currentAnalysisId);
     feedHasTranscription = Boolean(transcription);
     feedStats = stats;
     const previousTranscript = feedEl.querySelector('.transcription-wrap .transcription-text');
@@ -797,8 +803,8 @@ function feedShowReport({ analysis, transcription, metadata, fresh, sourceLabel,
     feedTranscriptionMeta = buildTranscriptionMeta(metadata || {}).text;
     const report = showChatReply({
         label: 'Отчёт',
-        model: shortModelName((metadata || {}).analysis_model_used),
         markdown: analysis,
+        linkSources: true,
         copyText: analysis,
         reportTitle: () => currentAnalysisTitle || currentAnalysisFilename || 'Отчёт',
     }, { fullWidth: true, animate: fresh });
@@ -806,7 +812,7 @@ function feedShowReport({ analysis, transcription, metadata, fresh, sourceLabel,
     resultTab('report').hidden = false;
     resultTab('transcript').hidden = !feedHasTranscription;
     selectResultView('report');
-    feedShowChips({ reveal: false });
+    feedShowChips({ reveal: false, stale: metadata?.report_stale });
     updateChatVisibility();
     return report;
 }

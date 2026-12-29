@@ -21,14 +21,17 @@ function initNavigation() {
     }));
     const width = { value: 0, velocity: 0, target: 0, stiffness: 260, damping: 24, precision: 0.15 };
     const position = { value: 0, velocity: 0, target: 1, stiffness: 300, damping: 22, precision: 0.002 };
-    let collapsed = localStorage.getItem(NAV_COLLAPSED_STORAGE_KEY) === '1';
+    let desktopCollapsed = localStorage.getItem(NAV_COLLAPSED_STORAGE_KEY) === '1';
+    let collapsed = desktop.matches ? desktopCollapsed : true;
     let frame = 0;
 
     function updateToggle() {
         rail.classList.toggle('is-collapsed', collapsed);
         if (collapsed && header.contains(document.activeElement)) toggle.focus({ preventScroll: true });
         header.hidden = collapsed;
-        const title = collapsed ? 'Развернуть боковую панель' : 'Свернуть боковую панель';
+        const title = desktop.matches
+            ? (collapsed ? 'Развернуть боковую панель' : 'Свернуть боковую панель')
+            : (collapsed ? 'Показать историю встреч' : 'Скрыть историю встреч');
         toggle.title = title;
         toggle.setAttribute('aria-label', title);
         toggle.setAttribute('aria-expanded', String(!collapsed));
@@ -123,7 +126,10 @@ function initNavigation() {
     settle();
     toggle.addEventListener('click', () => {
         collapsed = !collapsed;
-        localStorage.setItem(NAV_COLLAPSED_STORAGE_KEY, collapsed ? '1' : '0');
+        if (desktop.matches) {
+            desktopCollapsed = collapsed;
+            localStorage.setItem(NAV_COLLAPSED_STORAGE_KEY, collapsed ? '1' : '0');
+        }
         if (desktop.matches && !reducedMotion.matches) {
             animate();
         } else {
@@ -131,7 +137,12 @@ function initNavigation() {
             settle();
         }
     });
-    for (const query of [desktop, desktopNarrow, reducedMotion]) {
+    desktop.addEventListener('change', () => {
+        collapsed = desktop.matches ? desktopCollapsed : true;
+        updateToggle();
+        settle();
+    });
+    for (const query of [desktopNarrow, reducedMotion]) {
         query.addEventListener('change', settle);
     }
 }

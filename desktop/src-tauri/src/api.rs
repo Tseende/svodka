@@ -1,6 +1,8 @@
+mod library;
 mod media;
 mod records;
 mod settings;
+mod tinyasr;
 
 use crate::{
     asr::AsrService, diarization::DiarizationService, glossary::Glossary, providers, store::Store,
@@ -72,7 +74,7 @@ impl IntoResponse for ApiError {
 
 #[cfg(test)]
 type TestTranscriber =
-    dyn Fn(&Path) -> Result<crate::asr::Transcription, String> + Send + Sync;
+    dyn Fn(&Path, &AtomicBool) -> Result<crate::asr::Transcription, String> + Send + Sync;
 #[cfg(test)]
 type TestReport = dyn Fn(&str, &providers::TextRoute) -> Result<String, String> + Send + Sync;
 
@@ -82,6 +84,7 @@ struct AppState {
     settings: Arc<settings::Settings>,
     glossary: Arc<Glossary>,
     asr: Arc<AsrService>,
+    tinyasr: Arc<tinyasr::TinyAsr>,
     diarization: Arc<DiarizationService>,
     preparing: Arc<AtomicBool>,
     preparing_diarization: Arc<AtomicBool>,
@@ -150,6 +153,7 @@ fn app_state(
             ffmpeg.clone(),
             ort_path,
         )),
+        tinyasr: Arc::new(tinyasr::TinyAsr::new(data)),
         diarization: Arc::new(DiarizationService::new(data.to_path_buf(), nemo_speech)),
         preparing: Arc::new(AtomicBool::new(false)),
         preparing_diarization: Arc::new(AtomicBool::new(false)),
@@ -195,17 +199,22 @@ fn app_router(state: AppState) -> Router {
         .route("/api/health", get(health))
         .route("/api/recording-drafts",get(list_drafts).delete(clear_drafts))
         .route("/api/recording-drafts/{id}",axum::routing::delete(delete_draft))
+        .route("/api/recording-drafts/{id}/retain",post(media::retain_draft_audio))
         .route("/api/recording/{id}", get(recording))
         .route("/api/recording/{id}/jobs", post(media::start_recording_job).layer(DefaultBodyLimit::max(MAX_FIELD)))
         .route("/api/types", get(report_types))
         .route("/api/lengths", get(|| async { Json(json!({"lengths":{"Bullet":"Буллиты","Short":"Коротко","Medium":"Средне","Long":"Подробно"}})) }))
+        .route("/api/ollama/models", post(ollama_models))
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/analyze_text", post(analyze_text).layer(DefaultBodyLimit::max(MAX_FIELD)))
+        .route("/api/preview", post(media::preview).layer(DefaultBodyLimit::max(MAX_UPLOAD + MAX_FIELD)))
         .route("/api/analyze_audio", post(media::analyze_audio).layer(DefaultBodyLimit::max(MAX_UPLOAD + MAX_FIELD)))
         .route("/api/analyze_audio/jobs", post(media::start_audio_job).layer(DefaultBodyLimit::max(MAX_UPLOAD + MAX_FIELD)))
-        .route("/api/analyze_audio/jobs/{id}", get(media::audio_job_status))
+        .route("/api/analyze_audio/jobs/{id}", get(media::audio_job_status).delete(media::cancel_job))
         .route("/api/transcription/gigaam/prepare", post(prepare_asr))
         .route("/api/transcription/gigaam/status", get(asr_status))
+        .route("/api/transcription/tinyasr/prepare", post(tinyasr::prepare))
+        .route("/api/transcription/tinyasr/status", get(tinyasr::status))
         .route(
             "/api/transcription/diarization/prepare",
             post(prepare_diarization),
@@ -215,6 +224,7 @@ fn app_router(state: AppState) -> Router {
             get(diarization_status),
         )
         .merge(records::routes())
+        .merge(library::routes())
         .route_layer(middleware::from_fn_with_state(state.clone(), authenticate))
         .layer(cors)
         .with_state(state)
@@ -328,6 +338,13 @@ async fn report_types(State(state): State<AppState>) -> ApiResult<Json<Value>> {
         types.insert(key, template["name"].clone());
     }
     Ok(Json(json!({"types":types})))
+}
+
+async fn ollama_models(Json(body): Json<Value>) -> ApiResult<Json<Value>> {
+    let url = providers::ollama::base_url(body["url"].as_str().unwrap_or_default())
+        .map_err(ApiError::invalid)?;
+    let models = providers::ollama::models(&url).await.map_err(ApiError::unavailable)?;
+    Ok(Json(json!({"models":models})))
 }
 
 async fn get_settings(State(state): State<AppState>) -> ApiResult<Json<Value>> {
@@ -599,6 +616,27 @@ impl ReportRequest {
         .map_err(ApiError::unavailable)
     }
 
+    async fn execute_indexed(
+        mut self,
+        state: &AppState,
+        config: &settings::Config,
+        id: i64,
+        text: &str,
+    ) -> ApiResult<(providers::AnalysisExecution, Value)> {
+        let cues = state.database(move |db| db.get_segments(id)).await?;
+        let source = crate::store::library::report_source(text, &cues);
+        if source.is_some() {
+            self.number_transcript_lines = true;
+            self.prompt.get_or_insert_with(String::new).push_str("\nПосле каждого решения и поручения укажи точный номер подтверждающей реплики в формате [12]. При нескольких источниках пиши [12] [15]. Не придумывай номера, сроки или ответственных.");
+        }
+        let execution = self
+            .execute_saved(state, config, source.as_deref().unwrap_or(text))
+            .await?;
+        let mut meta = self.metadata(&execution);
+        meta["indexed_report"] = json!(source.is_some());
+        meta["source_count"] = json!(cues.len());
+        Ok((execution, meta))
+    }
     async fn execute_saved(
         &self,
         _state: &AppState,

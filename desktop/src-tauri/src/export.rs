@@ -41,7 +41,7 @@ impl Cue {
             && !self.text.trim().is_empty()
     }
 
-    fn label(&self) -> Option<&str> {
+    pub(crate) fn label(&self) -> Option<&str> {
         self.speaker.as_deref().or(match self.channel {
             Some(0) => Some("Микрофон"),
             Some(1) => Some("Системный звук"),

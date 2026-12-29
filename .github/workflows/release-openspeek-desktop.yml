@@ -118,7 +118,20 @@ jobs:
       - run: npm --prefix desktop run prepare-runtime
         env:
           OPENSPEEK_MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+      - name: Prepare optional TinyASR GPL CLI and corresponding source (not bundled)
+        shell: bash
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: node desktop/tools/tinyasr-cli/prepare-release.cjs ${{ matrix.platform }} release-assets
       - run: cargo +stable test --locked --manifest-path desktop/src-tauri/Cargo.toml
+      - name: Verify clean one-click TinyASR installation and recognition on native runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          asset="svodka-tinyasr-cli-${{ matrix.platform }}"
+          if [[ "$RUNNER_OS" == Windows ]]; then asset="$asset.exe"; fi
+          export SVODKA_TINYASR_TEST_CLI="$(node -p 'require("path").resolve("release-assets",process.argv[1])' "$asset")"
+          cargo +stable test --locked --manifest-path desktop/src-tauri/Cargo.toml tinyasr_download_and_real_recognition_over_http -- --ignored
       - run: node desktop/scripts/release.cjs configure
       - name: Import Windows signing certificate
         if: runner.os == 'Windows' && env.OPENSPEEK_SIGN_OS == 'true'
@@ -193,6 +206,7 @@ jobs:
           pattern: release-*
           path: release-assets
           merge-multiple: true
+      - run: node desktop/tools/tinyasr-cli/verify-release.cjs release-assets
       - run: node desktop/scripts/release.cjs finalize release-assets
       - name: Upload complete draft to GitHub Releases
         env:

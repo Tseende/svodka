@@ -2,7 +2,7 @@ mod secrets;
 
 use super::{ApiError, ApiResult};
 use crate::providers::{
-    resolve_route, valid_upstream, ProviderSettings, DEEPSEEK_MODELS, DEFAULT_MODEL, SUPPORTED_MODELS,
+    ollama, resolve_route, valid_upstream, ProviderSettings, DEEPSEEK_MODELS, DEFAULT_MODEL, SUPPORTED_MODELS,
 };
 use axum::http::StatusCode;
 use secrets::{NativeStore, SecretStore, NAMES};
@@ -38,6 +38,8 @@ pub(super) struct Config {
     pub analysis_model: String,
     pub chat_model: String,
     pub transcription_model: String,
+    pub local_asr: String,
+    pub tinyasr_language: String,
     github_token: String,
 }
 
@@ -59,11 +61,11 @@ impl Config {
         })
     }
 
-    fn available_models(&self) -> &'static [&'static str] {
-        if self.provider.text_provider == "deepseek" {
-            DEEPSEEK_MODELS
-        } else {
-            SUPPORTED_MODELS
+    fn available_models(&self) -> Vec<&str> {
+        match self.provider.text_provider.as_str() {
+            "ollama" => vec![self.provider.ollama_model.as_str()],
+            "deepseek" => DEEPSEEK_MODELS.to_vec(),
+            _ => SUPPORTED_MODELS.to_vec(),
         }
     }
 
@@ -71,6 +73,10 @@ impl Config {
         let model = requested
             .filter(|value| !value.is_empty())
             .unwrap_or(&self.analysis_model);
+        if self.provider.text_provider == "ollama" {
+            resolve_route(&self.provider, model).map_err(ApiError::bad_request)?;
+            return Ok(model.into());
+        }
         if !SUPPORTED_MODELS.contains(&model) && !DEEPSEEK_MODELS.contains(&model) {
             return Err(ApiError::bad_request("Unsupported analysis model"));
         }
@@ -186,10 +192,19 @@ impl Settings {
             }
         };
         // Keep a saved model even if it is retired. Never silently pick DEFAULT_MODEL in its place.
-        let saved_model = |name| values.get(name).cloned().unwrap_or_else(|| DEFAULT_MODEL.into());
+        let text_provider = value("TEXT_PROVIDER");
+        let saved_model = |name| {
+            if text_provider == "ollama" {
+                value("OLLAMA_MODEL")
+            } else {
+                values.get(name).cloned().unwrap_or_else(|| DEFAULT_MODEL.into())
+            }
+        };
         Config {
             provider: ProviderSettings {
-                text_provider: value("TEXT_PROVIDER"),
+                text_provider: text_provider.clone(),
+                ollama_url: values.get("OLLAMA_URL").cloned().unwrap_or_else(|| ollama::DEFAULT_URL.into()),
+                ollama_model: value("OLLAMA_MODEL"),
                 openrouter_upstream: value("OPENROUTER_UPSTREAM"),
                 cleanup_model: saved_model("ANALYSIS_MODEL"),
                 route_revision: state.route_revision.to_string(),
@@ -202,6 +217,8 @@ impl Settings {
             analysis_model: saved_model("ANALYSIS_MODEL"),
             chat_model: saved_model("CHAT_MODEL"),
             transcription_model: choice("TRANSCRIPTION_MODEL", &WHISPER_MODELS, WHISPER_MODELS[0]),
+            local_asr: choice("LOCAL_ASR", &["gigaam", "tinyasr"], "gigaam"),
+            tinyasr_language: choice("TINYASR_LANGUAGE", &["ru", "en", "uk"], "ru"),
             github_token: value("GITHUB_TOKEN"),
         }
     }
@@ -232,12 +249,14 @@ impl Settings {
                 "deepseek_configured": !deepseek.is_empty(), "deepseek_key_masked": mask(deepseek),
                 "settings_file": self.path, "data_dir": self.path.parent(),
                 "text_provider": config.provider.text_provider, "openrouter_upstream": config.provider.openrouter_upstream,
+                "ollama_url": config.provider.ollama_url, "ollama_model": config.provider.ollama_model,
                 "analysis_model": config.analysis_model, "chat_model": config.chat_model,
                 "analysis_route": resolve_route(&config.provider, &config.analysis_model).ok(),
                 "chat_route": resolve_route(&config.provider, &config.chat_model).ok(),
                 "models_by_provider": {"deepseek": DEEPSEEK_MODELS, "openrouter": SUPPORTED_MODELS},
                 "analysis_models": config.available_models(),
                 "transcription_model": config.transcription_model, "transcription_models": WHISPER_MODELS,
+                "local_asr": config.local_asr, "tinyasr_language": config.tinyasr_language,
                 "cloud_audio_route": config.cloud_audio_route(),
                 "analysis_reasoning": config.provider.analysis_reasoning, "reasoning_levels": REASONING,
                 "app_version": env!("CARGO_PKG_VERSION"), "github_token_configured": !config.github_token.is_empty(),
@@ -294,7 +313,7 @@ impl Settings {
         for (field, name) in [("text_provider", "TEXT_PROVIDER"), ("openrouter_upstream", "OPENROUTER_UPSTREAM")] {
             if let Some(raw) = payload.get(field) {
                 let v = raw.as_str().ok_or_else(|| invalid("Неверный формат маршрута"))?.trim();
-                if (field == "text_provider" && !matches!(v, "" | "deepseek" | "openrouter"))
+                if (field == "text_provider" && !matches!(v, "" | "deepseek" | "openrouter" | "ollama"))
                     || (field == "openrouter_upstream" && !v.is_empty() && !valid_upstream(v)) {
                     return Err(invalid("Укажите один поддерживаемый маршрут."));
                 }
@@ -302,6 +321,26 @@ impl Settings {
             }
         }
         let target = updates.get("TEXT_PROVIDER").unwrap_or(&current.provider.text_provider).clone();
+        if let Some(raw) = payload.get("ollama_url") {
+            let url = ollama::base_url(raw.as_str().unwrap_or_default()).map_err(invalid)?;
+            updates.insert("OLLAMA_URL", url);
+        }
+        if let Some(raw) = payload.get("ollama_model") {
+            let model = raw.as_str().unwrap_or_default();
+            if !ollama::valid_model(model) {
+                return Err(invalid("Выберите локальную модель Ollama."));
+            }
+            updates.insert("OLLAMA_MODEL", model.into());
+        }
+        if target == "ollama" {
+            let model = updates.get("OLLAMA_MODEL").unwrap_or(&current.provider.ollama_model);
+            if !ollama::valid_model(model) || ["analysis_model", "chat_model"].iter()
+                .any(|key| payload.get(*key).is_some_and(|v| v.as_str() != Some(model))) {
+                return Err(invalid("Выберите одну локальную модель для отчётов и чата."));
+            }
+            ollama::base_url(updates.get("OLLAMA_URL").unwrap_or(&current.provider.ollama_url))
+                .map_err(invalid)?;
+        }
         let text_models = if target == "deepseek" { DEEPSEEK_MODELS } else { SUPPORTED_MODELS };
         for (field, name, allowed) in [
             ("analysis_model", "ANALYSIS_MODEL", text_models),
@@ -312,7 +351,12 @@ impl Settings {
                 &WHISPER_MODELS,
             ),
             ("analysis_reasoning", "ANALYSIS_REASONING", REASONING),
+            ("local_asr", "LOCAL_ASR", &["gigaam", "tinyasr"]),
+            ("tinyasr_language", "TINYASR_LANGUAGE", &["ru", "en", "uk"]),
         ] {
+            if target == "ollama" && matches!(field, "analysis_model" | "chat_model") {
+                continue;
+            }
             let Some(choice) = payload
                 .get(field)
                 .and_then(Value::as_str)
@@ -326,7 +370,7 @@ impl Settings {
             }
             updates.insert(name, choice.into());
         }
-        if updates.contains_key("TEXT_PROVIDER") && !target.is_empty() {
+        if updates.contains_key("TEXT_PROVIDER") && !target.is_empty() && target != "ollama" {
             if target == "openrouter" && !valid_upstream(updates.get("OPENROUTER_UPSTREAM").unwrap_or(&current.provider.openrouter_upstream)) {
                 return Err(invalid("Укажите одного исполнителя OpenRouter."));
             }
@@ -343,7 +387,7 @@ impl Settings {
         // change of the OpenRouter account even if text is sent directly to DeepSeek.
         let route_changed = [
             "TEXT_PROVIDER", "ANALYSIS_MODEL", "CHAT_MODEL", "TRANSCRIPTION_MODEL",
-            "OPENROUTER_UPSTREAM", "DEEPSEEK_API_KEY", "OPENROUTER_API_KEY",
+            "OLLAMA_URL", "OLLAMA_MODEL", "OPENROUTER_UPSTREAM", "DEEPSEEK_API_KEY", "OPENROUTER_API_KEY",
         ].iter().any(|k| updates.get(k).is_some_and(|v| state.values.get(*k) != Some(v)));
         let mut next = state.values.clone();
         let mut source = if self.path.exists() {

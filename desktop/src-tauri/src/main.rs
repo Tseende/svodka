@@ -349,7 +349,9 @@ fn open_external(app: tauri::AppHandle, url: String) -> Result<(), String> {
     if !(url == "https://openrouter.ai"
         || url.starts_with("https://openrouter.ai/")
         || url == "https://platform.deepseek.com"
-        || url.starts_with("https://platform.deepseek.com/"))
+        || url.starts_with("https://platform.deepseek.com/")
+        || url == "https://huggingface.co/TelegramMessenger/TinyASR"
+        || Some(url.as_str()) == option_env!("SVODKA_TINYASR_SOURCE_URL"))
     {
         return Err("Unsupported external URL".into());
     }
@@ -467,7 +469,17 @@ fn recording_blocks_exit(app: &tauri::AppHandle) -> bool {
 
 fn main() {
     let mut args = std::env::args_os().skip(1);
-    if args.next().is_some_and(|arg| arg == asr::GPU_WORKER_ARG) {
+    let mode = args.next();
+    if mode.as_deref() == Some(std::ffi::OsStr::new("--mcp")) {
+        if let Some(path) = args.next() {
+            if store::mcp::serve(std::path::Path::new(&path)).is_err() {
+                std::process::exit(1)
+            }
+            return;
+        }
+        std::process::exit(2)
+    }
+    if mode.is_some_and(|arg| arg == asr::GPU_WORKER_ARG) {
         let code = match asr::run_gpu_worker(args) {
             Ok(()) => 0,
             Err(error) => {

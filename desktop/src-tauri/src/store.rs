@@ -1,4 +1,7 @@
 mod drafts;
+mod capture_parts;
+pub(crate) mod mcp;
+pub(crate) mod library;
 mod lifecycle;
 use crate::export::Cue;
 use rusqlite::{
@@ -97,6 +100,7 @@ impl Store {
         CREATE TABLE IF NOT EXISTS analysis_chat (id INTEGER PRIMARY KEY AUTOINCREMENT, analysis_id INTEGER NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, model_used TEXT, created_at TEXT NOT NULL, FOREIGN KEY(analysis_id) REFERENCES analysis_history(id) ON DELETE CASCADE);
         CREATE TABLE IF NOT EXISTS report_templates (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, prompt TEXT NOT NULL);")?;
         drafts::schema(&conn)?;
+        library::schema(&conn)?;
         let existing = columns(&conn, "analysis_history")?;
         for name in &HISTORY[7..] {
             if !existing.contains(*name) {
@@ -227,11 +231,21 @@ impl Store {
     /// Searches every transcript, including records saved before segments existed.
     /// Matches on word prefixes: «рели» finds «релиз», and a match inside a segment
     /// returns that segment's timecode so the UI can jump to the phrase.
+    #[cfg(test)]
     pub fn search_transcripts(
         &self,
         query: &str,
         limit: i64,
         offset: i64,
+    ) -> rusqlite::Result<Vec<Value>> {
+        self.search_in(query, limit, offset, None)
+    }
+    pub fn search_in(
+        &self,
+        query: &str,
+        limit: i64,
+        offset: i64,
+        folder: Option<i64>,
     ) -> rusqlite::Result<Vec<Value>> {
         let Some(match_query) = search_match_query(query) else {
             return Ok(Vec::new());
@@ -246,18 +260,29 @@ impl Store {
                     h.analysis_result='' AS transcription_only, h.model_used
              FROM transcript_search s
              JOIN analysis_history h ON h.id = s.analysis_id
-             WHERE transcript_search MATCH ?1
+             WHERE transcript_search MATCH ?1 AND (?5 IS NULL OR h.folder_id=?5)
              ORDER BY s.analysis_id DESC, bm25(transcript_search), s.start_ms, s.segment_idx
              LIMIT ?3 OFFSET ?4",
-            params![match_query, SEARCH_SNIPPET_TOKENS, limit, offset],
+            params![match_query, SEARCH_SNIPPET_TOKENS, limit, offset, folder],
         )
     }
+    #[cfg(test)]
     pub fn get_history(
         &self,
         limit: i64,
         offset: i64,
         query: Option<&str>,
         oldest: bool,
+    ) -> rusqlite::Result<Vec<Value>> {
+        self.history_in(limit, offset, query, oldest, None)
+    }
+    pub fn history_in(
+        &self,
+        limit: i64,
+        offset: i64,
+        query: Option<&str>,
+        oldest: bool,
+        folder: Option<i64>,
     ) -> rusqlite::Result<Vec<Value>> {
         let conn = self.connect()?;
         let order = if oldest { "ASC" } else { "DESC" };
@@ -276,12 +301,12 @@ impl Store {
                 needle,
             )
         };
-        rows(&conn, &format!("SELECT id,timestamp,analysis_type,analysis_type_label,length_mode,title,substr(coalesce(nullif(analysis_result,''),transcription),1,200) AS preview,analysis_result='' AS transcription_only,model_used,original_filename,transcription_requested_mode,transcription_partial,transcription_used_mode,transcription_engine,transcription_elapsed_seconds,transcription_cost_usd,transcription_fallback_reason,analysis_model_requested,analysis_model_used,analysis_model_fallback_reason,speaker_attribution,diarization_status,diarization_failure_reason,diarization_model,diarization_speakers,diarization_elapsed_seconds,diarization_backend,gigaam_backend,transcription_models_used,report_word_count,report_was_compressed,report_was_truncated,report_status,report_error_code,report_error_message,report_route,cleanup_route,capture_partial FROM analysis_history WHERE {filter} ORDER BY id {order} LIMIT ?2 OFFSET ?3"), params![needle,limit,offset])
+        rows(&conn, &format!("SELECT id,timestamp,analysis_type,analysis_type_label,length_mode,title,substr(coalesce(nullif(analysis_result,''),transcription),1,200) AS preview,analysis_result='' AS transcription_only,model_used,original_filename,transcription_requested_mode,transcription_partial,transcription_used_mode,transcription_engine,transcription_elapsed_seconds,transcription_cost_usd,transcription_fallback_reason,analysis_model_requested,analysis_model_used,analysis_model_fallback_reason,speaker_attribution,diarization_status,diarization_failure_reason,diarization_model,diarization_speakers,diarization_elapsed_seconds,diarization_backend,gigaam_backend,transcription_models_used,report_word_count,report_was_compressed,report_was_truncated,report_status,report_error_code,report_error_message,report_route,cleanup_route,capture_partial,folder_id FROM analysis_history WHERE {filter} AND (?4 IS NULL OR folder_id=?4) ORDER BY id {order} LIMIT ?2 OFFSET ?3"), params![needle,limit,offset,folder])
     }
     pub fn get_analysis(&self, id: i64) -> rusqlite::Result<Option<Value>> {
         one(
             &self.connect()?,
-            "SELECT * FROM analysis_history WHERE id=?",
+            "SELECT *, (SELECT count(*) FROM transcription_segments WHERE analysis_id=?1) AS source_count, EXISTS(SELECT 1 FROM transcript_edits WHERE analysis_id=?1) AS edited, EXISTS(SELECT 1 FROM raw_transcripts WHERE analysis_id=?1) AS raw_available, EXISTS(SELECT 1 FROM meeting_audio WHERE analysis_id=?1) AS playback FROM analysis_history WHERE id=?1",
             params![id],
         )
     }
@@ -344,6 +369,12 @@ impl Store {
             params_from_iter(values),
         )?;
         let id = conn.last_insert_rowid();
+        if let Some(folder) = data["folder_id"]
+            .as_i64()
+            .or_else(|| data["folder_id"].as_str()?.parse().ok())
+        {
+            conn.execute("UPDATE analysis_history SET folder_id=(SELECT id FROM folders WHERE id=?) WHERE id=?",params![folder,id])?;
+        }
         {
             let mut insert = conn.prepare("INSERT INTO transcription_segments (analysis_id,idx,start_ms,end_ms,speaker,channel,text) VALUES (?,?,?,?,?,?,?)")?;
             for (idx, segment) in (0_i64..).zip(segments) {
@@ -364,7 +395,9 @@ impl Store {
     pub fn attach_report(&self, id: i64, data: &Value) -> rusqlite::Result<bool> {
         let conn = self.connect()?;
         let updated = conn.execute(
-            "UPDATE analysis_history SET report_status='ready', report_error_message=NULL, report_error_code=NULL,analysis_result=?1, analysis_type=?2, length_mode=?3,
+            "UPDATE analysis_history SET report_status='ready', report_error_message=NULL, report_error_code=NULL,
+                report_edit=COALESCE((SELECT max(revision) FROM transcript_edits WHERE analysis_id=?12),-1),
+                report_stale=0,analysis_result=?1, analysis_type=?2, length_mode=?3,
                 model_used=?4, analysis_type_label=?5, analysis_model_requested=?6,
                 analysis_model_used=?7, analysis_model_fallback_reason=?8,
                 report_word_count=?9, report_was_compressed=?10, report_was_truncated=?11, report_route=?13
@@ -389,7 +422,9 @@ impl Store {
             .collect())
     }
     pub fn get_indexed_segments(&self, id: i64) -> rusqlite::Result<Vec<(i64, Cue)>> {
-        let conn = self.connect()?;
+        Self::read_segments(&self.connect()?, id)
+    }
+    fn read_segments(conn: &Connection, id: i64) -> rusqlite::Result<Vec<(i64, Cue)>> {
         let mut stmt = conn.prepare("SELECT start_ms,end_ms,speaker,channel,text,idx FROM transcription_segments WHERE analysis_id=? ORDER BY idx")?;
         let segments = stmt
             .query_map([id], |row| {
@@ -562,16 +597,34 @@ impl Store {
     ) -> rusqlite::Result<Option<Value>> {
         let row = one(
             &self.connect()?,
-            "SELECT * FROM analysis_variants WHERE analysis_id=? AND variant_type=?",
+            "SELECT v.* FROM analysis_variants v JOIN analysis_history h ON h.id=v.analysis_id
+             WHERE v.analysis_id=? AND v.variant_type=? AND h.report_stale=0 AND h.analysis_result!=''",
             params![id, kind],
         )?;
         Ok(row.filter(|v| {
             version.is_none() || v.get("prompt_version").and_then(Value::as_i64) == version
         }))
     }
-    pub fn save_variant(&self, id: i64, kind: &str, data: &Value) -> rusqlite::Result<Value> {
+    pub fn save_variant(
+        &self,
+        id: i64,
+        kind: &str,
+        revision: i64,
+        data: &Value,
+    ) -> rusqlite::Result<Option<Value>> {
         let mut connection = self.connect()?;
-        let conn = connection.transaction()?;
+        let conn =
+            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // The transcript can change while the provider is generating a variant.
+        let current: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM analysis_history WHERE id=? AND revision=?
+             AND report_stale=0 AND analysis_result!='')",
+            params![id, revision],
+            |r| r.get(0),
+        )?;
+        if !current {
+            return Ok(None);
+        }
         conn.execute("INSERT INTO analysis_variants(analysis_id,variant_type,content,model_requested,model_used,fallback_reason,created_at,prompt_version,text_route) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(analysis_id,variant_type) DO UPDATE SET content=excluded.content,model_requested=excluded.model_requested,model_used=excluded.model_used,fallback_reason=excluded.fallback_reason,created_at=excluded.created_at,prompt_version=excluded.prompt_version,text_route=excluded.text_route",params![id,kind,sql_value(&data["content"]),sql_value(&data["model_requested"]),sql_value(&data["model_used"]),sql_value(&data["fallback_reason"]),now(&conn)?,sql_value(&data["prompt_version"]),sql_value(&data["text_route"])])?;
         let row = one(
             &conn,
@@ -580,7 +633,7 @@ impl Store {
         )?
         .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
         conn.commit()?;
-        Ok(row)
+        Ok(Some(row))
     }
 }
 
@@ -833,10 +886,20 @@ mod tests {
             1
         );
         store
-            .save_variant(id, "summary", &json!({"content":"one","prompt_version":1}))
+            .save_variant(
+                id,
+                "summary",
+                0,
+                &json!({"content":"one","prompt_version":1}),
+            )
             .unwrap();
         store
-            .save_variant(id, "summary", &json!({"content":"two","prompt_version":2}))
+            .save_variant(
+                id,
+                "summary",
+                0,
+                &json!({"content":"two","prompt_version":2}),
+            )
             .unwrap();
         assert!(store.get_variant(id, "summary", Some(1)).unwrap().is_none());
         assert_eq!(

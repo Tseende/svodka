@@ -17,7 +17,7 @@ npm --prefix desktop run dev
 
 Runtime preparation builds FFmpeg and LAME from pinned sources and stages ONNX Runtime and NVIDIA NeMo-Speech.cpp for the current OS and architecture. Packaged apps include the FFmpeg and LAME sources, license texts and build script. Set `OPENSPEEK_DATA_DIR` to an isolated data directory for development. At launch, `RMBOT_FFMPEG_PATH`, `ORT_DYLIB_PATH` and `OPENSPEEK_NEMO_SPEECH_PATH` can override the bundled paths.
 
-In local transcription mode, svodka prepares GigaAM v4 on startup and then downloads the speaker model in the background. Once cached, both work offline. Audio and video imports are transcribed from the first audio stream. Reports and chat use the OpenRouter or DeepSeek connection configured in Settings. Cloud transcription uses OpenRouter and falls back to local GigaAM if both Whisper models fail.
+In local transcription mode, svodka prepares GigaAM v4 on startup and then downloads the speaker model in the background. Once cached, both work offline. Audio and video imports are transcribed from the first audio stream. Reports, chat and optional transcript editing use the Ollama, OpenRouter or DeepSeek connection selected in Settings. Ollama runs separately on loopback. The app checks the selected model before sending text and never falls back to a cloud provider. Cloud transcription uses OpenRouter and falls back to local GigaAM if both Whisper models fail.
 
 Speaker diarization uses `nvidia/Nemotron-3-Diarization` through the native NeMo-Speech.cpp CLI. The 107 MB Q8_0 GGUF is cached by pinned revision and SHA-256. If background preparation has not finished, the speaker analysis waits for the model while speech recognition proceeds. Uploaded audio and video files are diarized automatically. Call recordings use channel labels for two participants and Nemotron for three or more: the microphone stays `Микрофон`, while the system channel is split into `Собеседник 1`, `Собеседник 2` and so on. A group call recorded as one mix gets neutral `Участник N` labels. Diarization runs locally; a failure keeps the transcript and adds a warning instead of sending audio to the cloud.
 
@@ -63,3 +63,16 @@ cargo test --locked --features asr-e2e \
 The model and runtime licenses are included under `src-tauri/licenses/nemotron-3-diarization` and inside the bundled `nemo-speech/share/licenses` directory.
 
 svodka stores API keys in macOS Keychain or Windows Credential Manager. Application logs are written to the platform log directory as `openspeek.log`. [Signing and notarization](SIGNING.md)
+
+### Optional local TinyASR
+
+Settings → Transcription lets you select GigaAM v4 (default) or TinyASR INT4
+(Russian, English, Ukrainian; fixed language per recording). In release builds,
+"Скачать TinyASR" installs an independently distributed GPL CLI and pinned model
+weights (~35–37 MiB total). Both are optional; no model or CLI is bundled or obtained
+on startup. The executable's exact SHA-256 and length are embedded by the release
+workflow, weights are verified against upstream pinned hashes, and the settings
+screen links to the corresponding GPL source and model license. The separate CLI
+has its own [source and licensing instructions](tools/tinyasr-cli/README.md).
+The release workflow prepares all three platforms and a draft only; public distribution
+requires review of GPL obligations, actual native tests and OS signing/notarization as applicable.

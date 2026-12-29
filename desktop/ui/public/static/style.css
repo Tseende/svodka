@@ -129,7 +129,6 @@ button{font:inherit}
   font-size:24px;font-weight:720;letter-spacing:-.045em;line-height:1.2
 }
 .sidebar-wordmark:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
-.sidebar-header:has(.history-command[data-open="true"]) .sidebar-wordmark{visibility:hidden}
 .wordmark-layers{display:grid}
 .wordmark-layers>span{grid-area:1/1;white-space:nowrap;pointer-events:none}
 .wordmark-measure{visibility:hidden}
@@ -453,8 +452,6 @@ select:focus-visible,input:focus-visible,.custom-select-trigger:focus-visible,.c
 
 /* ── recent transcripts ────────────────────────────────────────────────── */
 .recent-transcripts{display:flex;flex:1;flex-direction:column;min-width:0;min-height:0}
-.recent-heading{display:flex;align-items:center;min-height:30px;padding:2px 9px}
-.recent-heading h2{color:var(--muted);font-size:12px;font-weight:600}
 .recent-scroll{min-height:0;overflow-y:auto;overscroll-behavior:contain}
 .history-list{display:flex;flex-direction:column;gap:4px}
 .history-row{position:relative;display:flex;min-width:0;min-height:35px;align-items:center;border-radius:var(--radius-compact)}
@@ -480,7 +477,7 @@ select:focus-visible,input:focus-visible,.custom-select-trigger:focus-visible,.c
 .history-more{width:100%;margin-top:4px;color:var(--muted)}
 .history-more:disabled{opacity:.5;cursor:default}
 .history-command{
-  position:absolute;top:1px;right:0;height:36px;overflow:hidden;
+  position:relative;flex:1;min-width:0;height:36px;overflow:hidden;
   border-radius:var(--radius-compact);
 }
 .history-command[data-open="true"]{background:var(--field)}
@@ -821,7 +818,7 @@ select:focus-visible,input:focus-visible,.custom-select-trigger:focus-visible,.c
 .settings-details summary{display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;font-size:13px;font-weight:500;color:var(--muted);list-style:none;transition:color .15s ease}
 .settings-details summary::-webkit-details-marker{display:none}
 .settings-details summary .icon{width:16px;height:16px;transition:transform .15s ease}
-.settings-details[open] summary .icon{transform:rotate(180deg)}
+.settings-details[open]>summary .icon{transform:rotate(180deg)}
 .settings-details summary:hover{color:var(--text)}
 .settings-details-body{padding:12px 0 2px;font-size:13px;line-height:1.65;color:var(--muted)}
 .settings-details-body p{margin:0 0 8px}

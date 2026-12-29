@@ -11,7 +11,10 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
     time::{Duration, Instant},
 };
 
@@ -189,21 +192,42 @@ impl DiarizationService {
     /// Run the native CLI and return validated RTTM intervals. Only one
     /// diarization process runs at a time; the timeout is derived from the
     /// WAV duration so a hung process cannot block the app forever.
+    #[cfg(test)]
     pub fn diarize(&self, wav: &Path) -> Result<Diarization, String> {
+        self.diarize_cancelable(wav, &AtomicBool::new(false))
+    }
+    pub fn diarize_cancelable(
+        &self,
+        wav: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<Diarization, String> {
         let _run = self.run_lock.lock().map_err(|e| e.to_string())?;
         self.prepare()?;
         if !wav.is_file() {
             return Err("Не удалось подготовить аудио для диаризации.".into());
         }
-        self.run_with_fallback(wav, gpu_device(), timeout_for(wav))
+        self.run_with_fallback_cancelable(wav, gpu_device(), timeout_for(wav), cancel)
     }
 
+    #[cfg(test)]
     fn run_with_fallback(
         &self,
         wav: &Path,
         accelerator: Option<&'static str>,
         timeout: Duration,
     ) -> Result<Diarization, String> {
+        self.run_with_fallback_cancelable(wav, accelerator, timeout, &AtomicBool::new(false))
+    }
+    fn run_with_fallback_cancelable(
+        &self,
+        wav: &Path,
+        accelerator: Option<&'static str>,
+        timeout: Duration,
+        cancel: &AtomicBool,
+    ) -> Result<Diarization, String> {
+        if cancel.load(Ordering::Acquire) {
+            return Err("Обработка отменена.".into());
+        }
         if let Some(device) = accelerator {
             let gpu = self
                 .binary
@@ -213,13 +237,22 @@ impl DiarizationService {
                 .map(|(root, name)| root.join("gpu/bin").join(name))
                 .filter(|path| path.is_file());
             if let Some(binary) = gpu {
-                match self.run(&binary, wav, device, timeout.min(Duration::from_secs(120))) {
+                match self.run(
+                    &binary,
+                    wav,
+                    device,
+                    timeout.min(Duration::from_secs(120)),
+                    cancel,
+                ) {
                     Ok(turns) => return Ok(Diarization { turns, device }),
                     Err(error) => log::warn!("NeMo {device} failed; retrying on CPU: {error}"),
                 }
             }
         }
-        let turns = self.run(&self.binary, wav, "cpu", timeout)?;
+        if cancel.load(Ordering::Acquire) {
+            return Err("Обработка отменена.".into());
+        }
+        let turns = self.run(&self.binary, wav, "cpu", timeout, cancel)?;
         Ok(Diarization {
             turns,
             device: "cpu",
@@ -232,6 +265,7 @@ impl DiarizationService {
         wav: &Path,
         device: &str,
         timeout: Duration,
+        cancel: &AtomicBool,
     ) -> Result<Vec<SpeakerTurn>, String> {
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
         let rttm = dir.path().join("diarization.rttm");
@@ -276,7 +310,7 @@ impl DiarizationService {
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break status,
-                Ok(None) if Instant::now() < deadline => {
+                Ok(None) if Instant::now() < deadline && !cancel.load(Ordering::Acquire) => {
                     std::thread::sleep(Duration::from_millis(100))
                 }
                 result => {

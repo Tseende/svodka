@@ -44,6 +44,12 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
             )?;
         }
     }
+    if !fields.contains("audio_copy_pending") {
+        db.execute(
+            "ALTER TABLE recording_drafts ADD COLUMN audio_copy_pending INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
     Ok(())
 }
 fn io_error(e: io::Error) -> rusqlite::Error {
@@ -289,7 +295,7 @@ impl Store {
         }
         let name = wav_name(id)?;
         let db = self.connect()?;
-        let has:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM recording_drafts WHERE id=? AND file_relpath=? AND state NOT IN ('completed','audio_missing'))",params![id,name],|r|r.get(0))?;
+        let has:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM recording_drafts WHERE id=? AND file_relpath=? AND state!='audio_missing' AND (state!='completed' OR audio_copy_pending=1))",params![id,name],|r|r.get(0))?;
         if !has {
             return Ok(None);
         }
@@ -297,7 +303,7 @@ impl Store {
         Ok(is_regular(&path)?.then_some(path))
     }
     pub(crate) fn list_recording_drafts(&self) -> Result<Vec<Value>> {
-        let mut list=rows(&self.connect()?,"SELECT id,created_at,updated_at,duration_ms,capture_partial,capture_channels,system_audio_present,state,attempt_no,history_id,intent_json,last_error_code,last_error_message FROM recording_drafts WHERE state!='completed' ORDER BY created_at DESC,rowid DESC",[])?;
+        let mut list=rows(&self.connect()?,"SELECT id,created_at,updated_at,duration_ms,capture_partial,capture_channels,system_audio_present,CASE WHEN audio_copy_pending=1 AND state='completed' THEN 'audio_copy_pending' ELSE state END AS state,attempt_no,history_id,intent_json,last_error_code,last_error_message FROM recording_drafts WHERE state!='completed' OR audio_copy_pending=1 ORDER BY created_at DESC,rowid DESC",[])?;
         for v in &mut list {
             let m = v.as_object_mut().unwrap();
             let intent = m
@@ -339,7 +345,7 @@ impl Store {
             return Ok(None);
         };
         if rel != name || !is_regular(&self.recording_dir()?.join(&name))? {
-            tx.execute("UPDATE recording_drafts SET state='audio_missing',updated_at=unixepoch(),last_error_code='audio_missing',last_error_message='Аудиофайл не найден.' WHERE id=?",[id])?;
+            tx.execute("UPDATE recording_drafts SET state='audio_missing',audio_copy_pending=0,updated_at=unixepoch(),last_error_code='audio_missing',last_error_message='Аудиофайл не найден.' WHERE id=?",[id])?;
             tx.commit()?;
             return Ok(None);
         }
@@ -374,7 +380,7 @@ impl Store {
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("UPDATE recording_drafts SET state='interrupted',last_error_code='interrupted',last_error_message='Приложение было закрыто во время обработки.',updated_at=unixepoch() WHERE state='transcribing'",[])?;
-        let mut stmt = tx.prepare("SELECT id,file_relpath FROM recording_drafts WHERE state NOT IN ('completed','audio_missing')")?;
+        let mut stmt = tx.prepare("SELECT id,file_relpath FROM recording_drafts WHERE state!='audio_missing' AND (state!='completed' OR audio_copy_pending=1)")?;
         let drafts = stmt
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
             .collect::<Result<Vec<_>>>()?;
@@ -382,7 +388,7 @@ impl Store {
         for (id, rel) in drafts {
             if wav_name(&id).is_err() || rel != format!("{id}.wav") || !is_regular(&dir.join(&rel))?
             {
-                tx.execute("UPDATE recording_drafts SET state='audio_missing',updated_at=unixepoch(),last_error_code='audio_missing',last_error_message='Аудиофайл не найден.' WHERE id=?",[id])?;
+                tx.execute("UPDATE recording_drafts SET state='audio_missing',audio_copy_pending=0,updated_at=unixepoch(),last_error_code='audio_missing',last_error_message='Аудиофайл не найден.' WHERE id=?",[id])?;
             }
         }
         tx.commit()?;
@@ -448,7 +454,7 @@ impl Store {
         Ok(())
     }
     pub(crate) fn cleanup_completed_draft(&self, id: &str) -> Result<()> {
-        self.connect()?.execute("INSERT OR IGNORE INTO draft_file_cleanup(id) SELECT id FROM recording_drafts WHERE id=? AND state='completed'",[id])?;
+        self.connect()?.execute("INSERT OR IGNORE INTO draft_file_cleanup(id) SELECT id FROM recording_drafts WHERE id=? AND state='completed' AND audio_copy_pending=0",[id])?;
         self.drain_draft_cleanup()
     }
     /// None means an active attempt must finish before the draft can be deleted.
@@ -478,7 +484,7 @@ impl Store {
         }
         for id in ids(
             &tx,
-            "SELECT id FROM recording_drafts WHERE state!='completed'",
+            "SELECT id FROM recording_drafts WHERE state!='completed' OR audio_copy_pending=1",
         )? {
             self.delete_unfinished_draft(&tx, &id)?;
         }
@@ -505,7 +511,7 @@ impl Store {
         // must never delete a transcript that completed after the view was loaded.
         let row: Option<(String, Option<i64>, String)> = tx
             .query_row(
-                "SELECT state,history_id,file_relpath FROM recording_drafts WHERE id=? AND state NOT IN ('completed','transcribing')",
+                "SELECT state,history_id,file_relpath FROM recording_drafts WHERE id=? AND state!='transcribing' AND (state!='completed' OR audio_copy_pending=1)",
                 [id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
@@ -513,7 +519,7 @@ impl Store {
         let Some((state, history, rel)) = row else {
             return Ok(false);
         };
-        if let Some(h) = history {
+        if let Some(h) = history.filter(|_| state != "completed") {
             // The file may have vanished since startup. Retain any usable text
             // even if recovery has not yet advanced the draft to audio_missing.
             let has_audio = state != "audio_missing"
@@ -526,7 +532,7 @@ impl Store {
         }
         // Deleting linked history above may already have removed this draft.
         tx.execute(
-            "DELETE FROM recording_drafts WHERE id=? AND state NOT IN ('completed','transcribing')",
+            "DELETE FROM recording_drafts WHERE id=? AND state!='transcribing' AND (state!='completed' OR audio_copy_pending=1)",
             [id],
         )?;
         Ok(true)
@@ -542,7 +548,7 @@ impl Store {
         for id in pending {
             let path = dir.join(wav_name(&id)?);
             let protected: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM recording_drafts WHERE id=? AND state!='completed')",
+                "SELECT EXISTS(SELECT 1 FROM recording_drafts WHERE id=? AND (state!='completed' OR audio_copy_pending=1))",
                 [&id],
                 |r| r.get(0),
             )?;
