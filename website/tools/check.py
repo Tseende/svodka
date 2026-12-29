@@ -20,6 +20,8 @@ class Parser(HTMLParser):
    elif '/releases/download/' in v:self.installs.append(v)
 for lang,rel in [('ru','index.html'),('en','en/index.html')]:
  html=root/rel;p=Parser();p.feed(html.read_text());assert p.lang==lang and p.h1==1
+ assert {'roadmap','roadmap-heading'} <= p.ids
+ assert html.read_text().count('class="roadmap-item"')==4
  for v in p.urls:assert (html.parent/v).is_file(),v
  for v in p.fragments:assert v in p.ids,v
  assert len(set(p.installs))==3
