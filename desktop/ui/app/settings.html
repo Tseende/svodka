@@ -2,40 +2,46 @@
             <aside class="settings-sidebar">
                 <h1 id="settings-heading">Настройки</h1>
                 <label class="settings-search">
-                    <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
-                    <input id="settingsSearch" type="search" placeholder="Найти настройку" aria-label="Найти настройку" autocomplete="off">
+                    <svg class="icon" aria-hidden="true"><use href="#settings-icon-search"></use></svg>
+                    <input id="settingsSearch" type="search" placeholder="Поиск" aria-label="Найти настройку" autocomplete="off">
                 </label>
-                <div id="settingsMatches" hidden></div>
+                <div id="settingsMatches" role="region" aria-label="Результаты поиска" hidden></div>
                 <select id="compactSettingsNav" aria-label="Раздел настроек"></select>
                 <nav aria-label="Разделы настроек" class="settings-nav">
-                    <span class="settings-nav-label" aria-hidden="true">Рабочий процесс</span>
+                    <span class="settings-nav-label" aria-hidden="true">Аудио</span>
                     <button class="nav-item settings-category" type="button" data-settings-panel="settings-capture" aria-controls="settings-capture" aria-current="true">
-                        <svg class="icon" aria-hidden="true"><use href="#i-microphone"></use></svg>
-                        <span>Запись и диктовка</span>
+                        <svg class="icon" aria-hidden="true"><use href="#settings-icon-file-music"></use></svg>
+                        <span>Аудиозаписи</span>
+                        <span class="settings-dirty" role="img" aria-label="Есть несохранённые изменения" title="Есть несохранённые изменения" hidden></span>
+                    </button>
+                    <button class="nav-item settings-category" type="button" data-settings-panel="settings-dictation" aria-controls="settings-dictation">
+                        <svg class="icon" aria-hidden="true"><use href="#settings-icon-microphone"></use></svg>
+                        <span>Диктовка</span>
                         <span class="settings-dirty" role="img" aria-label="Есть несохранённые изменения" title="Есть несохранённые изменения" hidden></span>
                     </button>
                     <button class="nav-item settings-category" type="button" data-settings-panel="settings-transcription" aria-controls="settings-transcription">
-                        <svg class="icon" aria-hidden="true"><use href="#i-file-audio"></use></svg>
+                        <svg class="icon" aria-hidden="true"><use href="#settings-icon-waveform"></use></svg>
                         <span>Расшифровка</span>
                         <span class="settings-dirty" role="img" aria-label="Есть несохранённые изменения" title="Есть несохранённые изменения" hidden></span>
                     </button>
+                    <span class="settings-nav-label" aria-hidden="true">Анализ текста</span>
                     <button class="nav-item settings-category" type="button" data-settings-panel="settings-connection" aria-controls="settings-connection">
-                        <svg class="icon" aria-hidden="true"><use href="#i-plug-connected"></use></svg>
-                        <span>Модели ИИ</span>
+                        <svg class="icon" aria-hidden="true"><use href="#settings-icon-message-chatbot"></use></svg>
+                        <span>Отчёты и чат</span>
                         <span class="settings-dirty" role="img" aria-label="Есть несохранённые изменения" title="Есть несохранённые изменения" hidden></span>
                     </button>
                     <button class="nav-item settings-category" type="button" data-settings-panel="settings-reports" aria-controls="settings-reports">
-                        <svg class="icon" aria-hidden="true"><use href="#i-text"></use></svg>
-                        <span>Шаблоны отчётов</span>
+                        <svg class="icon" aria-hidden="true"><use href="#settings-icon-template"></use></svg>
+                        <span>Шаблоны</span>
                         <span class="settings-dirty" role="img" aria-label="Есть несохранённые изменения" title="Есть несохранённые изменения" hidden></span>
                     </button>
-                    <button class="nav-item settings-category" type="button" data-settings-panel="settings-integrations" aria-controls="settings-integrations">
-                        <svg class="icon" aria-hidden="true"><use href="#i-sparkles"></use></svg>
-                        <span>Интеграции</span>
-                    </button>
                     <span class="settings-nav-label" aria-hidden="true">Приложение</span>
+                    <button class="nav-item settings-category" type="button" data-settings-panel="settings-integrations" aria-controls="settings-integrations">
+                        <svg class="icon" aria-hidden="true"><use href="#settings-icon-plug-connected"></use></svg>
+                        <span>MCP</span>
+                    </button>
                     <button class="nav-item settings-category" type="button" data-settings-panel="settings-general" aria-controls="settings-general">
-                        <svg class="icon" aria-hidden="true"><use href="#i-adjustments"></use></svg>
+                        <svg class="icon" aria-hidden="true"><use href="#settings-icon-palette"></use></svg>
                         <span>Оформление</span>
                     </button>
                 </nav>
@@ -78,21 +84,21 @@
                 </section>
                 <section class="settings-panel" id="settings-connection" aria-labelledby="settings-connection-title" hidden>
                     <header class="settings-panel-header">
-                        <h2 tabindex="-1" id="settings-connection-title">Модели ИИ</h2>
-                        <p>Выберите, где svodka будет обрабатывать текст встреч.</p>
+                        <h2 tabindex="-1" id="settings-connection-title">Отчёты и чат</h2>
+
                     </header>
-                    <section class="settings-group" id="providerModels" aria-labelledby="providerModelsTitle" hidden>
-                        <h3 id="providerModelsTitle">Отчёты и чат</h3>
+                    <section class="settings-group" id="providerModels" aria-labelledby="textProviderLabel" hidden>
                         <div class="settings-surface">
                             <div class="settings-field">
-                                <label for="textProvider">Кому передавать текст</label>
-                                <select id="textProvider">
-                                    <option value="">Выключена</option>
-                                    <option value="ollama">Ollama · на компьютере</option>
+                                <label id="textProviderLabel" for="textProvider">Сервис для отчётов и чата</label>
+                                <select id="textProvider" data-model-select aria-describedby="textProcessingNote">
+                                    <option value="">Без ИИ</option>
+                                    <option value="ollama">Свой сервер Ollama</option>
                                     <option value="openrouter">OpenRouter · облако</option>
                                     <option value="deepseek">DeepSeek · облако</option>
                                 </select>
-                                <button type="button" class="btn btn-quiet btn-small" id="modelRouteKeyBtn" hidden>Подключить ключ выбранного сервиса</button>
+                                <small id="textProcessingNote"></small>
+                                <button type="button" class="btn btn-quiet btn-small" id="modelRouteKeyBtn" hidden>Добавить ключ</button>
                             </div>
                             <div class="settings-field" id="ollamaAddressField" hidden>
                                 <label for="ollamaUrl">Адрес Ollama</label>
@@ -103,7 +109,7 @@
                             </div>
                             <div class="settings-field" id="ollamaModelField" hidden>
                                 <label for="ollamaModel">Локальная модель</label>
-                                <select id="ollamaModel" aria-describedby="ollamaStatus"></select>
+                                <select id="ollamaModel" data-model-select aria-describedby="ollamaStatus"></select>
                                 <small id="ollamaStatus" role="status"></small>
                             </div>
                             <div class="settings-field" id="upstreamField" hidden>
@@ -141,7 +147,7 @@
                     <p class="settings-summary" id="connectionLoadError" role="status" hidden></p>
                         <button class="btn btn-quiet btn-small" id="retrySettings" type="button" hidden>Повторить загрузку</button>
                     <details class="settings-disclosure" id="apiKeysDisclosure">
-                        <summary>API-ключи сервисов<span class="disclosure-pending">Не сохранено</span><span class="disclosure-error">Ошибка</span><svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg></summary>
+                        <summary>Ключи API<span class="disclosure-pending">Не сохранено</span><span class="disclosure-error">Ошибка</span><svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg></summary>
                         <div class="settings-surface settings-connection">
                         <div class="settings-field">
                             <label for="keyProvider">Ключи облачных сервисов</label>
@@ -178,12 +184,70 @@
                         </div>
                     </details>
                     <details class="settings-disclosure" id="connectionRouting" hidden>
-                            <summary>Куда уходят данные сейчас<svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg></summary>
+                            <summary>Куда отправляются данные<svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg></summary>
                             <div class="settings-details-body">
                                 <p><strong>Отчёты и чат</strong> · <span id="textProviderRoute"></span></p>
                                 <p><strong>Расшифровка аудио</strong> · <span id="transcriptionProviderRoute"></span></p>
                             </div>
                         </details>
+
+                </section>
+                <section class="settings-panel" id="settings-transcription" aria-labelledby="settings-transcription-title" hidden>
+                    <header class="settings-panel-header">
+                        <h2 tabindex="-1" id="settings-transcription-title">Расшифровка</h2>
+
+                    </header>
+                    <div class="settings-surface">
+                        <div class="settings-field">
+                            <label for="transcriptionMode" id="transcriptionModeTitle">Обработка аудио</label>
+                            <select id="transcriptionMode" data-model-select aria-describedby="transcriptionHint">
+                                <option value="local" selected>На компьютере</option>
+                                <option value="cloud" disabled hidden>В облаке · Whisper</option>
+                            </select>
+                            <small id="transcriptionHint">
+                                <span id="transcriptionAudioDestination">Аудио остаётся на компьютере.</span>
+                            </small>
+                        </div>
+                        <div class="settings-field" id="localAsrField">
+                            <label for="localAsr">Модель распознавания</label>
+                            <select id="localAsr" data-model-select aria-describedby="localAsrHint">
+                                <option value="gigaam">GigaAM v4</option>
+                                <option value="tinyasr">Telegram TinyASR</option>
+                            </select>
+                            <small id="localAsrHint">Русский язык · около 245 МБ.</small>
+                        </div>
+                        <div class="settings-field" id="tinyAsrLanguageField" hidden>
+                            <label for="tinyAsrLanguage">Язык TinyASR</label>
+                            <select id="tinyAsrLanguage">
+                                <option value="ru">Русский</option>
+                                <option value="en">English</option>
+                                <option value="uk">Українська</option>
+                            </select>
+                            <small>Один язык для всей записи.</small>
+                        </div>
+                        <div class="settings-field" id="tinyAsrInstallField" hidden>
+                            <span>Файлы модели</span>
+                            <button type="button" class="btn btn-small" id="tinyAsrDownload" aria-describedby="tinyAsrStatus">Скачать TinyASR</button>
+                            <progress id="tinyAsrProgress" max="100" aria-label="Скачивание TinyASR" hidden></progress>
+                            <small id="tinyAsrStatus" role="status">Проверяем наличие TinyASR…</small>
+                            <small id="tinyAsrPath"></small>
+                            <details class="settings-license" id="tinyAsrLicenses">
+                                <summary>Лицензии и исходники<svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg></summary>
+                            <small id="tinyAsrHelper">Модель: GPL-3.0. Отдельный движок: GPL-3.0-or-later. Скачиваются только по вашему запросу.</small>
+                            <button type="button" class="btn btn-small" id="tinyAsrSource" hidden>Исходный код движка (GPL-3.0)</button>
+                            <button type="button" class="btn btn-small" id="tinyAsrModelLicense">Модель и её лицензия</button>
+                            </details>
+                        </div>
+                    </div>
+                    <div class="settings-apply">
+                        <p class="settings-feedback" id="transcriptionSettingsHint" role="status">Загружаем настройки…</p>
+                        <button type="button" class="btn btn-primary btn-small" id="saveTranscriptionBtn" disabled>Применить</button>
+                    </div>
+
+                    <details class="settings-disclosure" id="whisperSetup" hidden>
+                        <summary>Whisper в облаке<svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg></summary>
+                        <button type="button" class="settings-key-link" id="connectOpenRouterForWhisper">Подключить OpenRouter для Whisper</button>
+                    </details>
                     <details class="settings-disclosure" id="processingOptions" hidden>
                         <summary>Облачная расшифровка и правка текста<span class="disclosure-pending">Не сохранено</span><span class="disclosure-error">Ошибка</span><svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg></summary>
                     <section class="settings-group" id="providerWhisper" aria-labelledby="providerWhisperTitle" hidden>
@@ -203,7 +267,7 @@
                     <div class="settings-group" id="providerCleanup" hidden>
                         <div class="settings-surface">
                             <label class="settings-row">
-                                <span><strong>Исправлять расшифровку</strong><small>При правке текст получает выбранная модель отчётов. «Расшифровать без правок» сохраняет исходный текст. Локальное аудио не отправляется.</small></span>
+                                <span><strong>Исправлять расшифровку</strong><small>Текст получает сервис из раздела «Отчёты и чат». При локальной расшифровке аудио остаётся на компьютере. Для исходной расшифровки выберите «Только текст» и «Без правок».</small></span>
                                 <span class="settings-switch"><input type="checkbox" role="switch" id="callTranscriptCleanup" disabled><span class="settings-switch-track" aria-hidden="true"></span></span>
                             </label>
                         </div>
@@ -214,86 +278,24 @@
                     </div>
                     </details>
                 </section>
-                <section class="settings-panel" id="settings-transcription" aria-labelledby="settings-transcription-title" hidden>
-                    <header class="settings-panel-header">
-                        <h2 tabindex="-1" id="settings-transcription-title">Расшифровка</h2>
-                        <p>Как превращать записи в текст и что оставлять в истории.</p>
-                    </header>
-                    <div class="settings-surface">
-                        <div class="settings-field">
-                            <label for="transcriptionMode" id="transcriptionModeTitle">Где обрабатывать аудио</label>
-                            <select id="transcriptionMode" data-model-select aria-describedby="transcriptionHint">
-                                <option value="local" selected>На компьютере</option>
-                                <option value="cloud" disabled hidden>В облаке · Whisper</option>
-                            </select>
-                            <small id="transcriptionHint">
-                                <span id="transcriptionAudioDestination">Аудио остаётся на компьютере.</span>
-                                <button type="button" class="settings-key-link" id="connectOpenRouterForWhisper" hidden>Подключить OpenRouter для Whisper</button>
-                            </small>
-                        </div>
-                        <div class="settings-field" id="localAsrField">
-                            <label for="localAsr">Локальная модель</label>
-                            <select id="localAsr" aria-describedby="localAsrHint">
-                                <option value="gigaam">GigaAM v4</option>
-                                <option value="tinyasr">Telegram TinyASR</option>
-                            </select>
-                            <small id="localAsrHint">Русский язык · около 245 МБ.</small>
-                        </div>
-                        <div class="settings-field" id="tinyAsrLanguageField" hidden>
-                            <label for="tinyAsrLanguage">Язык TinyASR</label>
-                            <select id="tinyAsrLanguage">
-                                <option value="ru">Русский</option>
-                                <option value="en">English</option>
-                                <option value="uk">Українська</option>
-                            </select>
-                            <small>Задаётся для всей записи.</small>
-                        </div>
-                        <div class="settings-field" id="tinyAsrInstallField" hidden>
-                            <span>Файлы модели</span>
-                            <button type="button" class="btn btn-small" id="tinyAsrDownload" aria-describedby="tinyAsrStatus">Скачать TinyASR</button>
-                            <progress id="tinyAsrProgress" max="100" aria-label="Скачивание TinyASR" hidden></progress>
-                            <small id="tinyAsrStatus" role="status">Проверяем наличие TinyASR…</small>
-                            <small id="tinyAsrPath"></small>
-                            <details class="settings-license" id="tinyAsrLicenses">
-                                <summary>Лицензии и исходный код<svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg></summary>
-                            <small id="tinyAsrHelper">Модель: GPL-3.0. Отдельный движок: GPL-3.0-or-later. Скачиваются только по вашему запросу.</small>
-                            <button type="button" class="btn btn-small" id="tinyAsrSource" hidden>Исходный код движка (GPL-3.0)</button>
-                            <button type="button" class="btn btn-small" id="tinyAsrModelLicense">Модель и её лицензия</button>
-                            </details>
-                        </div>
-                    </div>
-                    <div class="settings-apply">
-                        <p class="settings-feedback" id="transcriptionSettingsHint" role="status">Загружаем настройки…</p>
-                        <button type="button" class="btn btn-primary btn-small" id="saveTranscriptionBtn" disabled>Применить</button>
-                    </div>
-                    <section class="settings-group library-settings">
-                        <h3>История встреч</h3>
-                        <div class="settings-surface">
-                            <label class="settings-row">
-                                <span><strong>Хранить аудио для прослушивания реплик</strong>
-                                    <small>Для новых встреч и файлов. Копия на компьютере занимает около 22 МБ в час и удаляется вместе со встречей.</small>
-                                </span>
-                                <span class="settings-switch"><input id="keepPlayback" type="checkbox" role="switch" disabled><span class="settings-switch-track" aria-hidden="true"></span></span>
-                            </label>
-                        </div>
-                        <small role="status" id="libraryStatus"></small>
-                    </section>
-                </section>
                 <section class="settings-panel" id="settings-integrations" aria-labelledby="settings-integrations-title" hidden>
                     <header class="settings-panel-header">
-                        <h2 tabindex="-1" id="settings-integrations-title">Интеграции</h2>
-                        <p>Дайте ИИ-ассистенту возможность искать информацию в ваших встречах.</p>
+                        <h2 tabindex="-1" id="settings-integrations-title">MCP</h2>
+
                     </header>
                     <section class="settings-group">
-                        <div class="integration-heading"><h3>Доступ к встречам</h3><span class="integration-badge" id="mcpAccessState">Проверяем настройки…</span></div>
+                        <div class="integration-heading"><h3>Доступ к встречам</h3>
+                            <span class="integration-badge" id="mcpAccessState">Проверяем настройки…</span>
+                            <span class="settings-feedback integration-status" role="status" id="mcpStatus"></span>
+                        </div>
                         <div class="settings-surface">
                             <label class="settings-row">
-                                <span><strong>Разрешить чтение встреч</strong><small>Только текст встреч в выбранных папках, без изменения записей.</small></span>
-                                <span class="settings-switch"><input id="enableMcp" type="checkbox" role="switch" disabled><span class="settings-switch-track" aria-hidden="true"></span></span>
+                                <span><strong>Разрешить ассистентам читать встречи</strong><small>Только расшифровки в выбранных папках. Аудио, чат и ключи недоступны.</small></span>
+                                <span class="settings-switch"><input id="enableMcp" aria-describedby="mcpWarning" type="checkbox" role="switch" disabled><span class="settings-switch-track" aria-hidden="true"></span></span>
                             </label>
-                            <div class="integration-notice">
+                            <div class="integration-notice" id="mcpWarning">
                                 <svg class="icon" aria-hidden="true"><use href="#i-sparkles"></use></svg>
-                                <p>Доступ распространяется и на будущие встречи в выбранных папках. Ассистент может передать их текст своему ИИ-провайдеру. Аудио, чат и ключи недоступны.</p>
+                                <p>Будущие встречи в этих папках тоже будут доступны. Ассистент может отправить текст своему ИИ-провайдеру.</p>
                             </div>
                             <p class="integration-remembered" id="mcpRemembered" hidden></p>
                             <div class="integration-folders" id="mcpFolderPanel" hidden>
@@ -302,14 +304,13 @@
                                 <div id="sharedFolders" role="group" aria-labelledby="mcpFoldersTitle"></div>
                             </div>
                         </div>
-                        <p class="settings-feedback integration-status" role="status" id="mcpStatus"></p>
                         <button class="btn btn-quiet btn-small" id="retryLibrary" type="button" hidden>Повторить загрузку</button>
                     </section>
-                    <section class="settings-group" id="mcpClientPanel" hidden>
-                        <h3>Настроить ассистента (MCP)</h3>
+                    <details class="settings-disclosure" id="mcpClientPanel" hidden>
+                        <summary>Подключение ассистента<svg class="icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg></summary>
                         <div class="settings-surface integration-client">
-                            <label for="mcpClient">Какой ассистент вы используете?</label>
-                            <select id="mcpClient">
+                            <label for="mcpClient">Ассистент</label>
+                            <select id="mcpClient" data-model-select>
                                 <option value="codex">Codex</option>
                                 <option value="claude">Claude Code</option>
                                 <option value="hermes">Hermes</option>
@@ -324,21 +325,22 @@
                             <p class="settings-feedback" role="status" id="mcpCopyStatus"></p>
                             <p>Попросите ассистента показать список папок Svodka. Сама Svodka не проверяет подключение клиента. Если переместите приложение, скопируйте конфигурацию заново.</p>
                         </div>
-                    </section>
-                    <p class="integration-footer">Выключите чтение в любой момент. Это не удалит текст, который ассистент уже получил, и не ограничит его собственный доступ к файлам.</p>
+                    </details>
+                    <p class="integration-footer">Отключение не удалит уже переданный текст и не изменит собственные права ассистента на файлы.</p>
                 </section>
                 <section class="settings-panel" id="settings-reports" aria-labelledby="settings-reports-title" hidden>
                     <header class="settings-panel-header">
                         <h2 tabindex="-1" id="settings-reports-title">Шаблоны отчётов</h2>
-                        <p>Включите нужные шаблоны в меню анализа или создайте свой.</p>
+                        <p>Выберите шаблоны для меню «Тип анализа».</p>
+                    <button type="button" class="btn btn-secondary btn-small" id="newReportTemplate" aria-controls="reportTemplateEditor" disabled>Новый шаблон</button>
                     </header>
-                    <button type="button" class="btn btn-secondary btn-small" id="newReportTemplate" aria-controls="reportTemplateEditor" disabled>Создать свой шаблон</button>
+
                     <fieldset class="settings-report-types report-type-settings" aria-describedby="reportTypeHint">
                         <legend class="visually-hidden">Шаблоны в меню «Тип анализа»</legend>
                         <select id="analysisType" hidden aria-label="Шаблоны отчётов"></select>
                         <div class="report-type-options" id="reportTypeOptions"></div>
                         <div class="report-type-actions">
-                            <p class="settings-hint" id="reportTypeHint">Переключатель добавляет шаблон в меню анализа.</p>
+                            <p class="settings-hint" id="reportTypeHint">Оставьте хотя бы один шаблон.</p>
                             <button class="btn btn-quiet btn-small" type="button" id="showAllReportTypes" disabled>Показать все</button>
                         </div>
                     </fieldset>
@@ -390,15 +392,15 @@
                 </section>
                 <section class="settings-panel" id="settings-capture" aria-labelledby="settings-capture-title">
                     <header class="settings-panel-header">
-                        <h2 tabindex="-1" id="settings-capture-title">Запись и диктовка</h2>
-                        <p>Настройте, куда сохранять записи и как диктовать в других приложениях.</p>
+                        <h2 tabindex="-1" id="settings-capture-title">Аудиозаписи</h2>
+
                     </header>
                     <section class="settings-group">
-                        <h3>Записи звонков</h3>
+                        <h3>Отдельные файлы</h3>
                         <div class="settings-surface">
                             <div class="settings-row">
                                 <div>
-                                    <h4>Папка для аудиозаписей</h4>
+                                    <h4>Сохранять записи звонков в папку</h4>
                                     <p class="settings-summary" id="recordingFolder" role="status">Загружаем папку…</p>
                                 </div>
                                 <div class="settings-actions settings-capture-controls">
@@ -408,8 +410,25 @@
                             </div>
                         </div>
                     </section>
+                    <section class="settings-group library-settings">
+                        <h3>История встреч</h3>
+                        <div class="settings-surface">
+                            <label class="settings-row">
+                                <span><strong>Оставлять аудио в истории</strong>
+                                    <small>Чтобы слушать реплики в новых встречах и файлах. Около 22 МБ в час; аудио удаляется вместе со встречей.</small>
+                                </span>
+                                <span class="settings-switch"><input id="keepPlayback" type="checkbox" role="switch" disabled><span class="settings-switch-track" aria-hidden="true"></span></span>
+                            </label>
+                        </div>
+                        <small role="status" id="libraryStatus"></small>
+                    </section>
+                </section>
+                <section class="settings-panel" id="settings-dictation" aria-labelledby="settings-dictation-title" hidden>
+                    <header class="settings-panel-header">
+                        <h2 tabindex="-1" id="settings-dictation-title">Диктовка</h2>
+                    </header>
                     <section class="settings-group">
-                        <h3>Диктовка</h3>
+                        <h3>Ввод текста голосом</h3>
                         <div class="settings-surface">
                             <label class="settings-row">
                                 <span><strong>Включить диктовку</strong><small>Запускается сочетанием клавиш из любого приложения.</small></span>
@@ -421,14 +440,14 @@
                             <div class="settings-row">
                                 <div>
                                     <label id="nativeShortcutLabel" for="nativeShortcut">Сочетание клавиш</label>
-                                    <p id="nativeShortcutHelp">Первое нажатие начинает запись, второе превращает речь в текст.</p>
+                                    <p id="nativeShortcutHelp">Нажмите один раз, чтобы начать запись, ещё раз, чтобы закончить.</p>
                                 </div>
                                 <div class="settings-capture-controls">
                                     <input type="text" id="nativeShortcut" aria-describedby="nativeShortcutHelp" placeholder="Например, Ctrl+Alt+K" maxlength="80" autocomplete="off" spellcheck="false" disabled>
                                 </div>
                             </div>
                             <label class="settings-row">
-                                <span><strong>Вставлять текст в активное поле</strong><small>Оставьте курсор в нужном поле до конца диктовки. Если выключить, текст останется в буфере обмена.</small></span>
+                                <span><strong>Вставлять текст автоматически</strong><small>Текст появится там, где стоит курсор. Если выключить, он останется в буфере обмена.</small></span>
                                 <span class="settings-switch">
                                     <input type="checkbox" role="switch" id="nativeAutoPaste" disabled>
                                     <span class="settings-switch-track" aria-hidden="true"></span>

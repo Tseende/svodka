@@ -27,7 +27,6 @@ const fileInfo = document.getElementById('fileInfo');
 const analysisType = document.getElementById('analysisType');
 const lengthMode = document.getElementById('lengthMode');
 const analyzeBtn = document.getElementById('analyzeBtn');
-const transcribeOnlyBtn = document.getElementById('transcribeOnlyBtn');
 const transcriptionModeSelect = document.getElementById('transcriptionMode');
 const gigaamSetup = document.getElementById('gigaamSetup');
 const gigaamSetupMessage = document.getElementById('gigaamSetupMessage');
@@ -170,9 +169,10 @@ function bindDesktopActions() {
             syncRecentSelection();
             setInputMode('upload');
         }],
-        ['analyzeBtn', () => void startAnalysis()],
-        ['transcribeOnlyBtn', () => void startAnalysis(true, undefined, false)],
-        ['correctedTranscriptBtn', () => void startAnalysis(true, undefined, true)],
+        ['analyzeBtn', () => {
+            const { transcribeOnly, cleanup } = currentResultChoice();
+            void startAnalysis(transcribeOnly, undefined, cleanup);
+        }],
         ['dictationBtn', () => void toggleNativeDictation(false)],
         ['stopWaitingBtn', () => analysisWaitController?.abort(new Error('Ожидание остановлено.'))],
         ['resumeAudioJobBtn', () => {
@@ -194,6 +194,9 @@ function bindDesktopActions() {
 bindDesktopActions();
 
 audioInput.addEventListener('change', handleFileSelect);
+document.getElementById('resultChoice').addEventListener('change', updatePrimaryActionState);
+document.getElementById('transcriptEdition').addEventListener('change', updatePrimaryActionState);
+analysisType.addEventListener('change', updatePrimaryActionState);
 if (audioBrowseBtn) {
     audioBrowseBtn.addEventListener('click', () => audioInput.click());
 }
@@ -203,6 +206,7 @@ window.addEventListener('storage', event => {
     if (event.key === MICROPHONE_PREFERENCE_KEY || event.key === null) syncSavedMicrophone();
 });
 initCustomSelects();
+initMeetingSettings();
 const refreshReportTypeVisibility = initReportTypeVisibility(analysisType);
 initReportTemplatePicker(analysisType, refreshReportTypeVisibility);
 
@@ -919,16 +923,22 @@ function startNewTranscript() {
     if ((callRecordingPendingRead || (hasDraft && !currentAnalysisId)) && !confirm('Начать новую встречу и очистить форму? Сохранённая запись останется в разделе «Незавершённые записи».')) return;
     clearAll();
     inputTabList.querySelector('[aria-selected="true"]').focus();
+    return true;
 }
 
 function clearAll() {
     if (!canSwitchTranscript()) return;
+    meetingLibrary.setDestination('');
     historyDetailToken += 1;
     textInput.value = '';
     audioInput.value = '';
     selectedUploadFile = null;
     if (typeof importQueue !== 'undefined') importQueue.clear();
     fileInfo.textContent = '';
+    document.getElementById('resultText').checked = true;
+    const edition = document.getElementById('transcriptEdition');
+    edition.value = 'raw';
+    syncCustomSelect(edition);
     analysisType.value = Array.from(analysisType.options).find(option => !option.disabled)?.value ?? '';
     syncCustomSelect(analysisType);
     

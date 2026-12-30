@@ -123,7 +123,7 @@ test('a microphone-only call can be reviewed and played from the same control', 
   assert.deepEqual(commands.map(([name]) => name), ['start_recording', 'stop_recording', 'archive_recording']);
   assert.equal(commands[0][1], 'meeting');
   assert.deepEqual(playback.map(([mode]) => mode), ['review', 'play']);
-  assert.equal(playback[0][1].length, 48);
+  assert.equal(playback[0][1].length, 256);
   assert.ok(playback[0][1].every(level => level > 0));
   assert.equal(context.recordedSpeakerLayout, 'mixed');
   assert.equal(elements.audioPlayback.src, 'blob:recording');
@@ -222,4 +222,21 @@ test('split recording archives each part and explains where the other parts are'
  await context.toggleCallRecording(); await context.toggleCallRecording();
  assert.deepEqual(archived,['first','second']);
  assert.match(elements.recordingStatus.textContent,/2 частях.*черновик/i);
+});
+
+test('review follows both channels, preserves pauses and gives a steady tone a steady envelope', async () => {
+  const steady = await detect(wave(4000, 0));
+  assert.equal(steady.duration, 1);
+  assert.equal(steady.waveform.length, 256);
+  assert.ok(steady.waveform.every(value => value === steady.waveform[0] && value > 0));
+  const audio = wave(0, 0);
+  for (let frame = 0; frame < 48000; frame++) {
+    if (frame < 12000) audio.writeInt16LE(3000, 44 + frame * 4);
+    if (frame >= 36000) audio.writeInt16LE(9000, 46 + frame * 4);
+  }
+  const { waveform, mic, system } = await detect(audio);
+  assert.ok(mic && system);
+  assert.ok(waveform.slice(64, 192).every(level => !level));
+  assert.ok(Math.abs(waveform[255] / waveform[0] - 3) < 0.00001);
+  assert.deepEqual(Array.from((await detect(audio.subarray(0, 44))).waveform), []);
 });

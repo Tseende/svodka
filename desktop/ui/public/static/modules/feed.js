@@ -526,7 +526,7 @@ function feedShowTimedTranscript(body, segments) {
         body.before(view);
     }
     if (body.dataset.timed === 'true') return;
-    view.textContent = 'Полная расшифровка';
+    view.textContent = 'Сплошной текст';
     body.dataset.timed = 'true';
     const list = feedNode('ol', 'transcription-turns');
     list.setAttribute('role', 'list');
@@ -579,6 +579,7 @@ function feedShowTranscription(label = 'Расшифровка') {
         download,
     }), { reveal: false });
     message.classList.add('transcript-message');
+    if (label === 'Расшифровка') message.classList.add('default-transcript');
     feedVariantEls.transcription = message;
     feedMarkChip('transcription', false);
     message.reviewReady = transcriptReview.enable(body,feedSubtitleTiming);
@@ -788,7 +789,7 @@ function feedStart(text, sub) {
 function feedShowReport({ analysis, transcription, metadata, fresh, sourceLabel, sourceSub, exportSource, subtitleTiming, file, stats = null }) {
     if (!fresh) {
         feedReset();
-        feedUser(sourceLabel, sourceSub);
+        feedUser(sourceLabel, sourceSub).classList.add('meeting-source');
         meetingPlayer.restore(metadata.id, file || importQueue.fileFor(metadata.id),metadata.playback);
     }
     transcriptReview.set(metadata,metadata.id || exportSource?.id || currentAnalysisId);

@@ -254,10 +254,9 @@ select:focus-visible,input:focus-visible,.custom-select-trigger:focus-visible,.c
 .file-hint{color:var(--muted);font-size:12px}
 
 /* analysis settings */
-.source-settings{display:flex;flex-wrap:wrap;gap:12px 20px;margin-top:16px}
+.source-settings{min-width:0;margin:0;padding:0;border:0}
 .setting-group{position:relative;flex:1 1 160px;max-width:320px;min-width:0}
-.call-participants{min-width:0;margin:0 0 0 auto;padding:0;border:0}
-.call-participants legend{margin-bottom:6px;padding:0;color:var(--muted);font-size:12px}
+.source-settings fieldset{min-width:0;margin:0;padding:0;border:0}
 .participant-stepper{
   display:flex;align-items:center;justify-content:space-between;gap:6px;height:42px;padding:2px 3px;
   border:1px solid var(--line);border-radius:var(--radius-pill);background:var(--field)
@@ -273,7 +272,6 @@ select:focus-visible,input:focus-visible,.custom-select-trigger:focus-visible,.c
   position:relative;width:38px;height:32px;overflow:hidden;font-size:16px;font-weight:600;font-variant-numeric:tabular-nums
 }
 .participant-stepper-value>span{position:absolute;inset:0;display:grid;place-items:center}
-#transcribeOnlyBtn[hidden]{display:none}
 .custom-select{position:relative;min-width:0}
 .custom-select-trigger{
   position:relative;width:100%;height:42px;padding:0 36px 0 14px;
@@ -304,8 +302,6 @@ select:focus-visible,input:focus-visible,.custom-select-trigger:focus-visible,.c
 .custom-select-option:disabled{opacity:.55;cursor:default}
 .custom-select-option[hidden]{display:none}
 /* ── buttons ────────────────────────────────────────────────────────────── */
-.cleanup-notice{margin:0 0 10px;color:var(--muted);font-size:13px;line-height:1.45}
-.action-area{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
 .action-row{display:flex;flex-wrap:wrap;gap:10px}
 .action-row>.btn{flex:none;max-width:100%}
 .btn{
@@ -372,7 +368,7 @@ select:focus-visible,input:focus-visible,.custom-select-trigger:focus-visible,.c
 }
 .call-capture-panel>[hidden]{display:none}
 .recording-controls:has(.call-capture-panel:not([data-mode="ready"])) .recording-microphone,
-.recording-controls:has(.call-capture-panel[data-mode="review"]) .recording-devices{display:none}
+.recording-controls:has(.call-capture-panel[data-mode="review"]) .system-audio-status{display:none}
 .call-voice-control{position:relative}
 .call-voice-ring{
   position:absolute;inset:0;border-radius:var(--radius-pill);pointer-events:none;opacity:0;
@@ -409,22 +405,6 @@ select:focus-visible,input:focus-visible,.custom-select-trigger:focus-visible,.c
   width:6px;height:6px;border-radius:50%;background:var(--danger);
 }
 .call-capture-panel[data-paused="true"] #callCaptureTimer::before{background:var(--muted)}
-.call-waveform{
-  position:relative;width:min(240px,100%);height:34px;overflow:hidden;
-}
-.call-capture-panel[data-mode="recording"]:not([data-paused="true"]) .call-waveform{
-  mask-image:linear-gradient(to right,transparent,black 18%,black 92%,transparent);
-}
-.call-waveform-bars{position:absolute;inset:0 auto 0 0;display:flex;gap:2px}
-.call-waveform-bars>span{
-  width:3px;height:100%;flex:none;border-radius:var(--radius-pill);background:var(--line-strong);transform:scaleY(.12);
-  transition:transform .5s var(--voice-ease);
-}
-.call-capture-panel[data-mode="recording"]:not([data-paused="true"]) .call-waveform-bars>span{background:var(--accent);transition:none}
-.call-waveform-played{width:100%;clip-path:inset(0 100% 0 0);opacity:0;transition:opacity .2s var(--voice-ease)}
-.call-waveform-played>span{background:var(--accent)}
-.call-capture-panel[data-mode="review"] .call-waveform-played{opacity:1}
-
 /* ── results ────────────────────────────────────────────────────────────── */
 .analysis-text,.transcription-text{color:var(--text);font-size:16px;line-height:1.65;user-select:text}
 .analysis-text{overflow-wrap:anywhere}
@@ -828,7 +808,6 @@ select:focus-visible,input:focus-visible,.custom-select-trigger:focus-visible,.c
 @keyframes fade-in{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
 @media(prefers-reduced-motion:reduce){
   .call-voice-button>[data-icon]{transition-property:opacity}
-  .call-waveform-bars>span{transition:none}
   .theme-option-caption .icon{transition:none}
   .mode-panel:not([hidden]){animation:none}
   .segmented-button{transition:none}

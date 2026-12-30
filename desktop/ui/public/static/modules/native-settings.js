@@ -81,7 +81,7 @@ function normalizeShortcut(value) {
         const dirty = preferencesChanged || autoPasteChanged;
         const invalid = shortcutChanged && !current.shortcut.includes('+');
         apply.disabled = saving || invalid || !dirty;
-        setSettingsDirty('capture', dirty);
+        setSettingsDirty('dictation', dirty);
         return { current, preferencesChanged, autoPasteChanged, dirty, invalid };
     }
 

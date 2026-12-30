@@ -46,25 +46,76 @@ async function refreshProcessingRoute() {
     updatePrimaryActionState();
 }
 
-function routeLabel(route) {
-    if (!route?.provider || !route.model) return 'не настроена';
-    return route.provider === 'ollama'
-        ? 'локально · ' + route.model
-        : [route.provider, route.upstream, route.model].filter(Boolean).join(' → ');
+function initMeetingSettings() {
+    const group = document.getElementById('meetingOptions');
+    const trigger = document.getElementById('meetingSettingsBtn');
+    const panel = document.getElementById('quickSettings');
+    function setOpen(open) {
+        panel.hidden = !open;
+        trigger.setAttribute('aria-expanded', String(open));
+        if (!open) closeAllCustomSelects();
+    }
+    trigger.addEventListener('click', () => setOpen(panel.hidden));
+    group.addEventListener('keydown', event => {
+        if (event.key !== 'Escape' || event.defaultPrevented || panel.hidden) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setOpen(false);
+        trigger.focus({ preventScroll: true });
+    });
+    function dismissOutside(event) {
+        if (!panel.hidden && !group.contains(event.target)) setOpen(false);
+    }
+    document.addEventListener('pointerdown', dismissOutside);
+    document.addEventListener('focusin', dismissOutside);
 }
 
-function renderProcessingRoute(audioMode) {
-    const hint = document.getElementById('processingRoute');
-    if (!hint) return;
-    const label = document.getElementById('analyzeLabel');
-    label.textContent = audioMode ? 'Расшифровать и подвести итоги' : 'Подвести итоги';
+// Preview and submission must agree. Pasted text and TXT/MD already have a transcript.
+function currentResultChoice() {
+    const audioMode = currentInputMode !== 'text'
+        && !(currentInputMode === 'upload' && isTextFile(selectedUploadFile));
+    const transcribeOnly = audioMode && !document.getElementById('resultReport').checked;
+    const allowCleanup = cleanupEnabled();
+    const cleanup = audioMode && allowCleanup
+        && (!transcribeOnly || document.getElementById('transcriptEdition').value === 'corrected');
+    return { audioMode, transcribeOnly, allowCleanup, cleanup };
+}
+
+function routeLabel(route) {
+    if (!route?.provider || !route.model) return 'выберите модель в настройках';
+    return route.provider === 'ollama'
+        ? 'локально · ' + route.model
+        : 'облако · ' + [route.provider, route.upstream, route.model].filter(Boolean).join(' → ');
+}
+
+function renderProcessingRoute({ audioMode, transcribeOnly, cleanup }) {
     const settings = processingRouteSettings;
-    const audio = transcriptionModeSelect.value === CLOUD_TRANSCRIPTION_MODE
-        ? 'облако · ' + routeLabel(settings?.cloud_audio_route)
-        : 'на устройстве' + (settings ? ' · ' + (settings.local_asr === 'tinyasr' ? 'TinyASR' : 'GigaAM') : '');
-    const text = settings ? routeLabel(settings.analysis_route) : 'проверяется при запуске';
-    hint.textContent = (audioMode ? 'Аудио: ' + audio + '. ' : '') +
-        'Модель для итогов' + (audioMode && cleanupEnabled() ? ' и правки' : '') + ': ' + text + '.';
+    const routes = [];
+    if (audioMode) {
+        const cloud = transcriptionModeSelect.value === CLOUD_TRANSCRIPTION_MODE;
+        const localModel = settings?.local_asr === 'tinyasr' ? 'TinyASR' : 'GigaAM';
+        const audio = cloud
+            ? (settings ? routeLabel(settings.cloud_audio_route) : 'облако')
+            : (settings ? 'локально · ' + localModel : 'локально');
+        routes.push('Аудио — ' + audio);
+    }
+    if (!transcribeOnly || cleanup) {
+        const purpose = transcribeOnly ? 'Правка' : cleanup ? 'Правка и итоги' : 'Итоги';
+        routes.push(purpose + ' — ' + (settings ? routeLabel(settings.analysis_route) : 'проверим при запуске'));
+    }
+    if (!transcribeOnly && !analysisType.value) routes.push('Выберите шаблон итогов в настройках');
+    const hint = document.getElementById('processingRoute');
+    const details = document.getElementById('meetingRoute');
+    const description = routes.join('\n');
+    if (details.textContent !== description) details.textContent = description;
+    const message = routes.join(' • ');
+    if (hint.textContent !== message) hint.textContent = message;
+    // Keep cloud destinations and missing configuration in sight even with settings closed.
+    const localAudio = !audioMode || transcriptionModeSelect.value !== CLOUD_TRANSCRIPTION_MODE;
+    const localText = (transcribeOnly && !cleanup)
+        || (settings?.analysis_route?.provider === 'ollama' && settings.analysis_route.model);
+    hint.hidden = Boolean(localAudio && localText && (transcribeOnly || analysisType.value));
+    details.hidden = !hint.hidden;
 }
 
 function updatePrimaryActionState() {
@@ -82,39 +133,43 @@ function updatePrimaryActionState() {
         enabled = Boolean(recordedBlob);
     }
 
-    const audioMode = currentInputMode !== 'text'
-        && !(currentInputMode === 'upload' && isTextFile(selectedUploadFile));
+    const choice = currentResultChoice();
+    const { audioMode, transcribeOnly, allowCleanup, cleanup } = choice;
     const busy = !enabled || callRecordingActive || analysisInProgress || (audioMode && Boolean(pendingAudioJob));
     const resumeButton = document.getElementById('resumeAudioJobBtn');
     resumeButton.hidden = !pendingAudioJob || analysisInProgress;
     resumeButton.disabled = transcriptInProgress();
     const recordingPending = currentInputMode === 'record' && (callRecordingId || callRecordingPendingRead);
     document.getElementById('analysisActions').hidden = !enabled && !recordingPending && !analysisInProgress && !pendingAudioJob;
-    analyzeBtn.disabled = busy || !analysisType.value;
+    analyzeBtn.disabled = busy || (!transcribeOnly && !analysisType.value);
     clearBtn.disabled = callRecordingActive;
-    callParticipants.disabled = transcriptInProgress() || callRecordingPendingRead || Boolean(recordedBlob);
-    document.getElementById('cleanupNotice').hidden = !audioMode || !cleanupEnabled();
-    transcribeOnlyBtn.hidden = !audioMode;
-    transcribeOnlyBtn.disabled = busy;
-    const corrected = document.getElementById('correctedTranscriptBtn');
-    if (corrected) {
-        corrected.hidden = !audioMode || !cleanupEnabled();
-        corrected.disabled = busy;
+    const lockedCapture = callRecordingActive || callRecordingPendingRead || Boolean(recordedBlob);
+    callParticipants.hidden = currentInputMode !== 'record' || lockedCapture;
+    callParticipants.disabled = transcriptInProgress() || lockedCapture;
+    document.getElementById('quickSettings').disabled = analysisInProgress;
+    document.getElementById('resultChoice').hidden = !audioMode;
+    document.getElementById('templateGroup').hidden = transcribeOnly;
+    document.getElementById('editionGroup').hidden = !transcribeOnly || !allowCleanup;
+    const edition = document.getElementById('transcriptEdition');
+    if (!allowCleanup && edition.value === 'corrected') {
+        edition.value = 'raw';
+        syncCustomSelect(edition);
     }
-    if (document.getElementById('processingRoute')) renderProcessingRoute(audioMode);
+    document.getElementById('analyzeLabel').textContent = transcribeOnly
+        ? (cleanup ? 'Расшифровать и исправить' : 'Расшифровать')
+        : (audioMode ? 'Получить текст и итоги' : 'Подвести итоги');
+    document.getElementById('analyzeIcon').setAttribute('href', transcribeOnly && !cleanup ? '#i-text' : '#i-sparkles');
+    renderProcessingRoute(choice);
     const dictation = document.getElementById('dictationBtn');
     if (dictation) dictation.disabled = callRecordingActive || callRecordingPendingRead || analysisInProgress || dictationBusy;
     if (typeof importQueue !== 'undefined') {
         if (currentInputMode === 'upload' && importQueue.finished) {
-            analyzeBtn.disabled = transcribeOnlyBtn.disabled = true;
-            if (corrected) corrected.disabled = true;
+            analyzeBtn.disabled = true;
         }
         clearBtn.disabled ||= importQueue.running;
         audioBrowseBtn.disabled = importQueue.running;
         inputTabs.forEach(tab => tab.disabled = importQueue.running);
         document.getElementById('folderScope').disabled = analysisInProgress || callRecordingActive;
         document.getElementById('newFolder').disabled = analysisInProgress || callRecordingActive;
-        const folderActions = document.getElementById('folderActions');
-        if (folderActions) folderActions.disabled = analysisInProgress || callRecordingActive;
     }
 }

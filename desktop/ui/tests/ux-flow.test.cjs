@@ -7,14 +7,28 @@ const html=fs.readFileSync('app/legacy.html','utf8');
 function fn(source,name){const start=source.search(new RegExp('^(async )?function '+name+'[(]','m'));assert.ok(start>=0);return source.slice(start,source.indexOf('\n}',start)+2);}
 test('entry point distinguishes raw transcript, corrected transcript, and report',()=>{
  const handlers=new Map(), requested=[];
- vm.runInNewContext(src('app').slice(src('app').indexOf('function bindDesktopActions()'),src('app').indexOf("audioInput.addEventListener('change'")),{
- document:{getElementById:id=>({addEventListener:(event,handler)=>handlers.set(id,handler)}),querySelectorAll:()=>[]},
- startAnalysis:(...args)=>requested.push(args)
- });
- assert.match(html,/id="transcribeOnlyBtn"[^>]*>Расшифровать без правок/);
- assert.ok(handlers.has('correctedTranscriptBtn'));
- handlers.get('transcribeOnlyBtn')(); handlers.get('correctedTranscriptBtn')();
- assert.deepEqual(requested,[[true,undefined,false],[true,undefined,true]]);
+ const nodes={resultReport:{checked:false}, transcriptEdition:{value:'raw'}};
+ const ctx={
+  currentInputMode:'record', CALL_CLEANUP_STORAGE_KEY:'cleanup', localStorage:{getItem:()=> 'true'},
+  document:{getElementById:id=>nodes[id] || {addEventListener:(event,handler)=>handlers.set(id,handler)},querySelectorAll:()=>[]},
+  startAnalysis:(...args)=>requested.push(args)
+ };
+ vm.runInNewContext(src('modules/prefs'),ctx);
+ vm.runInNewContext(src('app').slice(src('app').indexOf('function bindDesktopActions()'),src('app').indexOf("audioInput.addEventListener('change'")),ctx);
+ assert.match(html,/type="radio" name="meetingResult" id="resultText"[^>]+checked[^>]*><span>Только текст/);
+ assert.match(html,/type="radio" name="meetingResult" id="resultReport"[^>]*><span>Текст и итоги/);
+ assert.match(html,/value="corrected">С правками ИИ/);
+ const submit=handlers.get('analyzeBtn');
+ submit();
+ nodes.transcriptEdition.value='corrected';
+ submit();
+ nodes.resultReport.checked=true;
+ submit();
+ ctx.localStorage.getItem=()=> 'false';
+ submit();
+ nodes.resultReport.checked=false;
+ submit();
+ assert.deepEqual(requested,[[true,undefined,false],[true,undefined,true],[false,undefined,true],[false,undefined,false],[true,undefined,false]]);
 });
 test('explicit raw action never confirms the text route even with cleanup enabled',async()=>{
  const analyze=vm.runInNewContext(fn(src('app'),'analyzeAudio')+'\nanalyzeAudio',{
@@ -39,7 +53,7 @@ test('visible transcript editing and explicit recovery of original ASR are prese
 test('recording stop, folder navigation and meeting timestamp affordances are explicit',()=>{
  assert.match(src('modules/call-voice'),/setControl\('stop', 'Завершить запись'\)/);
  assert.match(html,/id="folderActions"/);
- assert.match(src('modules/results'),/В папке пока нет встреч/);
+ assert.match(src('modules/library'),/В папке пока нет встреч/);
  assert.match(src('modules/results'),/history-time/);
 });
 test('model selection gives an explicit reuse choice and moves to the appropriate key',()=>{
@@ -74,4 +88,45 @@ test('failed service check reports a visible recovery instruction and does not c
  document:{getElementById:()=>null}};
  await vm.runInNewContext(fn(app,'checkLocalService')+'\ncheckLocalService()',context);
  assert.equal(context.serviceReady,false);assert.ok(statuses.some(s=>s.includes('Локальный сервис не отвечает')));
+});
+
+test('folder drop only moves internal meetings and respects capture and MCP cancellation',async()=>{
+ const library=src('modules/library');
+ const code=library.slice(library.indexOf('    function enableDrop('),library.indexOf('    function addMove('));
+ const moves=[],scope={disabled:false},row={classList:{add(){},remove(){}}};
+ const context={scope,draggedMeeting:null,confirm:()=>false,moveMeeting:(item,dest)=>moves.push([item.id,dest.id]),showError:assert.fail};
+ vm.runInNewContext(code,context);
+ const event={preventDefault(){},dataTransfer:{}};
+ context.enableDrop(row,{id:5,shared:true});
+ await row.ondrop(event);
+ context.draggedMeeting={id:1,folder_id:3};
+ await row.ondrop(event);
+ assert.deepEqual(moves,[]);
+ context.confirm=()=>true;
+ context.draggedMeeting={id:1,folder_id:3};
+ scope.disabled=true;
+ await row.ondrop(event);
+ assert.deepEqual(moves,[]);
+ scope.disabled=false;
+ await row.ondrop(event);
+ await row.ondrop(event);
+ assert.deepEqual(moves,[[1,5]]);
+});
+
+test('root lists unfiled meetings, search includes folders regardless of draft destination',async()=>{
+ const requests=[];
+ const nodes={historyList:{},historyMoreBtn:{},looseTitle:{}};
+ const ctx={document:{getElementById:id=>nodes[id]},historyLoadToken:0,historyOffset:30,historyQuery:'',oldestFirst:false,HISTORY_LIMIT:30,meetingLibrary:{folder:'12'},URLSearchParams,API_BASE_URL:'',
+ fetch:async url=>{requests.push(new URL(url,'http://localhost').searchParams);return {ok:true,json:async()=>({status:'success',history:[]})}},
+ renderHistory(){},renderHistoryLoadStatus(){},loadTranscriptHits(){}};
+ const load=vm.runInNewContext(fn(src('modules/results'),'loadHistory')+'\nloadHistory',ctx);
+ await load({append:true});
+ assert.equal(requests[0].get('unfiled'),'true');
+ assert.equal(requests[0].get('offset'),'30');
+ assert.equal(requests[0].has('folder_id'),false);
+ ctx.historyQuery='план';
+ await load();
+ assert.equal(requests[1].get('q'),'план');
+ assert.equal(requests[1].has('unfiled'),false);
+ assert.equal(requests[1].has('folder_id'),false);
 });

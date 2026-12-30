@@ -24,13 +24,29 @@
 .sidebar-top .nav-item,.sidebar-footer .nav-item {min-height:39px;font-size:14px;font-weight:470;gap:11px}
 .sidebar-top .icon,.sidebar-footer .icon,.history-command .icon {width:19px;height:19px;color:var(--muted)}
 .sidebar-top,.sidebar-footer {padding-block:8px}
-.sidebar-top {border-bottom:1px solid var(--line)}
+.sidebar-header {justify-content:space-between;min-width:0}
+.sidebar-header:has([data-open=true]) #wordmarkMount {display:none}
+.nav-rail.is-collapsed .sidebar-header,.history-tools[hidden] {display:none}
+@media (min-width:701px) {
+  .sidebar-top {padding-block:0;gap:1px}
+  .sidebar-header .history-tools {margin:0;gap:1px;flex-direction:row-reverse}
+  .sidebar-header .history-tools:has([data-open=true]) {flex:1}
+  .history-command[data-open=false] {flex:none;width:34px;height:34px;border:none;background:transparent}
+  .sidebar-header .history-command-trigger {justify-content:center;padding:0}
+  .history-command-trigger :is(span,kbd) {display:none}
+  .sidebar-header .history-order {width:34px;height:34px}
+  .sidebar-header .history-order .icon {width:19px;height:19px}
+}
+@media (max-width:700px) {
+  .sidebar-header {grid-row:2;grid-column:1/-1}
+  .sidebar-header .history-tools {flex:1;margin:0}
+}
 .sidebar-footer {border-top:1px solid var(--line)}
 #wordmarkMount {min-height:36px}
 .nav-rail.is-collapsed #wordmarkMount {display:none}
-.sidebar-top .new-transcript {background:var(--accent-soft);color:var(--accent);font-weight:600}
+.sidebar-top .new-transcript {color:var(--text);font-weight:500}
 .sidebar-top .new-transcript .icon {color:inherit}
-.sidebar-top .new-transcript:hover {background:var(--surface-soft)}
+.sidebar-top .new-transcript:hover {background:var(--accent-soft)}
 .history-tools {display:flex;align-items:center;gap:4px;margin:3px 0 8px;flex:none}
 .history-order {flex:none;color:var(--muted)}
 .history-command {background:var(--field);border:1px solid var(--line)}
@@ -59,7 +75,7 @@
 .source-heading h2,.result-title-row h2 {font-size:22px;font-weight:650;letter-spacing:-.03em}
 .source-heading .segmented-control {width:min(310px,100%)}
 .source-card:has(#recordPanel:not([hidden])) {padding:0;background:transparent;box-shadow:none;border:0}
-.recording-controls {grid-template-columns:minmax(0,1fr);padding:0;gap:13px}
+.recording-controls {position:relative;overflow-anchor:none;grid-template-columns:minmax(0,1fr);padding:0;gap:13px}
 .call-capture-panel {
   width:100%;isolation:isolate;position:relative;display:flex;align-items:flex-end;justify-content:center;
   height:clamp(246px,35vh,372px);padding-bottom:23px;border-radius:21px;overflow:hidden;
@@ -77,10 +93,11 @@
 @keyframes recordPulse {70%{box-shadow:0 0 0 7px #ff797d00}0%,100%{box-shadow:0 0 0 0 #ff797d66}}
 .call-capture-panel[data-mode] #callCaptureTimer {position:absolute;top:10%;color:#fff;font-size:clamp(38px,3.55vw,52px);font-weight:500;line-height:1.15;letter-spacing:-.035em}
 .call-capture-panel #callCaptureTimer::before {display:none}
-.call-capture-panel:not([data-mode=review]) .call-waveform,.call-capture-panel[data-mode=review] .voice-ribbon {display:none}
-.call-capture-panel[data-mode=review] .call-waveform {position:absolute;top:48%}
-.call-waveform-bars>span {background:#b4a3ec}
-.call-waveform-played>span {background:var(--lime)}
+.review-playhead {
+  position:absolute;inset:34% auto auto 0;height:34%;pointer-events:none;
+  background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--lime) 14%,transparent));
+  border-right:2px solid var(--lime);mask-image:linear-gradient(transparent,#000 20% 80%,transparent)
+}
 .call-capture-panel .call-voice-button,#callPauseBtn {
   background:var(--lime);color:var(--studio-ink);border:0;height:45px;width:auto;gap:9px;
   display:flex;align-items:center;font-size:14px;font-weight:600;padding:0 23px;transition:transform .32s cubic-bezier(.2,1.6,.4,1)
@@ -104,32 +121,77 @@
   box-shadow:inset 0 0 0 1px #6857ae21;
 }
 :root:not([data-theme=dark]) .call-capture-panel :is(#callCaptureCaption,#callCaptureTimer) {color:var(--text)}
-:root:not([data-theme=dark]) .call-capture-panel :is(.call-voice-button,#callPauseBtn):hover:enabled {background:#5135a7}
+:root:not([data-theme=dark]) .call-capture-panel :is(.call-voice-button:not([data-face=stop]),#callPauseBtn):hover:enabled {background:#5135a7}
 :root:not([data-theme=dark]) .call-capture-panel .call-voice-button[data-face=stop] {background:white;border-color:#ded9ee}
 :root:not([data-theme=dark]) .call-capture-panel .call-voice-button[data-face=stop]:hover:enabled {background:#ffe5ec}
 :root:not([data-theme=dark]) .call-voice-button>.call-voice-stop {background:#cc3453}
-.source-settings {margin-top:24px;padding-top:20px;border-top:1px solid var(--line)}
-.source-settings label,.call-participants legend {font-size:13px}
+/* Per-meeting options stay next to the source selector. */
+.composer-column {container-type:inline-size}
+.source-heading {gap:12px}
+.source-heading .source-context {margin-right:auto;flex:1}
+.meeting-options {position:relative;flex:none}
+#meetingSettingsBtn {color:var(--text);font-size:13px;font-weight:480;padding:0 12px;min-height:36px;border-radius:var(--radius-pill);background:var(--surface-muted);gap:7px}
+#meetingSettingsBtn .icon {width:17px;height:17px}
+#meetingSettingsBtn:hover,#meetingSettingsBtn[aria-expanded=true] {background:var(--surface-soft);color:var(--accent)}
+#meetingSettingsBtn:focus-visible {outline:2px solid var(--focus);outline-offset:2px}
+.source-settings {
+  position:absolute;z-index:32;right:0;top:calc(100% + 8px);width:min(346px,100cqi);
+  background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:20px;
+  padding:6px 13px;box-shadow:var(--shadow-pop);font-size:13px;text-align:left
+}
+.source-settings[hidden],.source-settings>[hidden] {display:none}
+.source-settings :is(.option-label,label,.custom-select-label,.custom-select-option,.participant-stepper-value) {font-size:13px}
+.source-settings :is(.option-label,.setting-group>label) {color:var(--text);margin:0;font-weight:510}
+.source-settings .option-label span {display:block;color:var(--muted);font-weight:400}
+.source-settings .meeting-option-row,.source-settings>.setting-group:not([hidden]) {
+  display:flex;align-items:center;justify-content:space-between;min-height:56px;padding-block:9px;max-width:none
+}
+.source-settings>:not([hidden])~:not([hidden]) {border-top:1px solid var(--line)}
+.source-settings :is(.result-options,.custom-select) {width:64%;min-width:0}
+.source-settings .meeting-route {padding-block:10px;color:var(--muted);line-height:1.55;white-space:pre-line;overflow-wrap:anywhere}
+.source-settings .custom-select-trigger {height:36px;padding-inline:12px 31px;background-position:right 9px center}
+.source-settings .custom-select-option {padding:8px 10px;border-radius:11px}
+.source-settings .custom-select-option.is-selected {background:var(--accent-soft);color:var(--accent)}
+.source-settings .custom-select-menu {border-radius:16px}
+.source-settings .participant-stepper {height:36px;gap:3px}
+.source-settings .participant-stepper-button {width:28px;height:28px}
+.source-settings .participant-stepper-value {width:32px}
+.result-options {display:flex;height:36px;gap:2px;padding:3px;background:var(--surface-muted);border:1px solid var(--line);border-radius:var(--radius-pill)}
+.result-options label {position:relative;flex:1;margin:0;cursor:pointer}
+.result-options span {display:grid;place-items:center;white-space:nowrap;padding-inline:3px;height:100%;border-radius:var(--radius-pill)}
+.result-options label:hover input:enabled:not(:checked)+span {color:var(--text);background:var(--surface-soft)}
+.result-options input:checked+span {color:var(--accent);background:var(--field);font-weight:550;box-shadow:0 1px 3px #201a3e1c,0 0 0 1px var(--line)}
+:root[data-theme=dark] .result-options input:checked+span {background:var(--surface-soft)}
+/* WebKit may drop :focus-visible when arrow keys move between native radios. */
+.result-options input:focus+span,.source-settings .custom-select-trigger:focus-visible {outline:2px solid var(--focus);outline-offset:2px}
+@media (forced-colors:active) {
+  .result-options input:checked+span {border:2px solid Highlight}
+}
 .source-heading {text-align:left}
 .file-info:empty,.file-info:not(:empty) + .file-hint {display:none}
 .file-hint {max-width:330px;font-size:13px;line-height:1.55}
 .source-card:has(#textInput:focus-visible) {outline:2px solid var(--focus);outline-offset:2px}
-.action-area {text-align:center}
-.action-area .cleanup-notice {margin-bottom:3px;color:var(--text)}
-.action-row,.transcript-actions {display:flex;justify-content:center;flex-wrap:wrap;gap:6px}
-.action-row {margin-top:14px;min-block-size:0}
-.transcript-actions {margin-top:5px}
-.transcript-actions:not(:has(button:not([hidden]))) {display:none}
-.transcript-actions .btn {padding:5px 12px;min-height:34px;font-size:13px;color:var(--accent)}
-@container (max-width:520px) {
+.processing-route {margin-top:12px;text-align:center;font-size:13px;color:var(--muted);line-height:1.45;overflow-wrap:anywhere;text-wrap:balance}
+.action-row {justify-content:center;gap:6px;margin-top:12px;min-block-size:0}
+.review-actions .btn,#dictationBtn {background:var(--surface-muted);border-radius:999px}
+.review-actions .btn:hover,#dictationBtn:hover {background:var(--surface-soft)}
+@container (max-width:690px) {
+  .source-heading .segmented-control {width:100%;order:1}
+  .source-heading h2 {font-size:20px}
+}
+@container (max-width:560px) {
   .action-row .btn {padding:7px 10px;font-size:13px}
-  .transcript-actions {gap:0}
-  .transcript-actions .btn {padding-inline:7px}
 }
 @media (max-height:680px) {
   .call-capture-panel {height:210px;padding-bottom:15px}
   .recording-controls {gap:8px}
-  .source-settings {margin-top:14px;padding-top:12px}
+  .composer-column:has(#callCapturePanel[data-mode=recording]) .meeting-route {display:none}
+  .source-card:has(#uploadPanel:not([hidden]) + #importQueue:not([hidden])) {padding:10px 14px}
+  #importQueue .queue-item {padding-block:2px}
+  #importQueue .queue-summary {padding-block:0 4px}
+  #uploadPanel:has(+ #importQueue:not([hidden])) .file-picker {padding-bottom:4px}
+  .source-inputs {--source-input-height:172px}
+  .action-row,.processing-route {margin-top:8px}
   .source-heading {margin-bottom:14px}
   .nav-rail {gap:5px;padding-block:4px}
 }
@@ -307,12 +369,26 @@ button.transcription-time:hover {color:var(--accent);text-decoration:underline}
 .report-notice strong {color:var(--text);font-size:14px;font-weight:600}
 
 /* Meeting library */
-.folder-bar {display:flex;align-items:center;gap:6px;margin:2px 0 7px;padding-left:9px;color:var(--muted)}
-.folder-bar .icon {width:17px;height:17px;flex:none}
-.folder-bar select {min-width:0;flex:1;overflow:hidden;background-color:transparent;border:0;border-radius:8px;
-  padding:7px 22px 7px 2px;background-position:right 3px center;font-size:13px;font-weight:550;text-overflow:ellipsis;cursor:pointer}
-.folder-bar select:hover {background-color:var(--surface-soft)}
-.folder-bar button {font-size:20px;font-weight:400;flex:none}
+.folder-bar {display:flex;align-items:center;justify-content:space-between;margin:5px 0 2px;padding-left:9px;color:var(--muted)}
+.folder-bar h3 {font-size:13px;font-weight:550;margin:0}
+.folder-bar #newFolder {min-height:32px;gap:11px;font-size:14px;font-weight:470}
+#newFolder .icon {width:19px;height:19px;color:var(--muted)}
+.folder-bar:has(+ #folderScope[hidden]) {flex-direction:column;align-items:stretch;padding:0;margin-top:0}
+.folder-bar:has(+ #folderScope[hidden]) h3 {display:none}
+.folder-bar:has(+ #folderScope[hidden]) #newFolder {min-height:39px}
+.folder-bar:has(+ #folderScope[hidden]) #newFolder span:last-child {display:none}
+.folder-bar:has(+ #folderScope:not([hidden])) #newFolder {width:34px;justify-content:center;padding:0;font-size:20px;color:inherit}
+.folder-bar:has(+ #folderScope:not([hidden])) #newFolder :is(svg,span:first-of-type) {display:none}
+.folder-bar #newFolder:hover {background:var(--surface-soft);color:var(--text)}
+#folderScope {border:0;margin:0 0 6px;padding:0;min-width:0;flex:none}
+.folder-row {display:flex;align-items:center;border-radius:var(--radius-compact)}
+.folder-row .nav-item {flex:1;min-width:0;gap:11px;font-size:14px;min-height:35px}
+.folder-row .icon {flex:none;width:19px;height:19px;color:var(--muted)}
+.folder-name {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.folder-shared {margin-left:auto;color:var(--muted);font-size:11px}
+.folder-row:has([aria-current]) {background:var(--surface-soft)}
+.folder-row .folder-menu {height:30px;background-color:transparent;border:none;color:var(--text);font-size:17px}
+.folder-row .folder-menu:hover {background-color:var(--field)}
 .history-row:has(.history-actions button:nth-child(3)):is(:hover,:focus-within) .history-main {padding-right:84px}
 .library-dialog {margin:auto;padding:21px;width:min(440px,90vw);border:1px solid var(--line);border-radius:18px;
   background:var(--bg);color:var(--text);box-shadow:0 12px 40px #1112}
@@ -350,9 +426,19 @@ button.transcription-time:hover {color:var(--accent);text-decoration:underline}
 .queue-item {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,40%) auto;align-items:center;gap:8px;
   padding:5px 0;font-size:13px;border-top:1px solid var(--line)}
 .queue-name {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.queue-state,.queue-summary {font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.queue-state,.queue-summary {font-size:13px;color:var(--muted);overflow-wrap:anywhere}
 .queue-summary {padding:3px 0 8px}
-.review-actions {gap:3px}
+.review-actions {gap:6px;margin-bottom:12px}
+.review-actions .transcription-view-toggle {margin-bottom:0}
+.feed[data-view=report] .meeting-source {
+  align-self:stretch;display:flex;align-items:baseline;flex-wrap:wrap;gap:3px 12px;
+  padding:0;max-width:100%;background:transparent;color:var(--muted);font-size:13px;overflow-wrap:anywhere
+}
+.meeting-source .msg-sub {font-size:inherit;margin:0}
+.feed[data-view=report] .chat-reply-wide .msg-heading,
+.feed[data-view=transcript] .default-transcript .msg-heading:not(:has(.msg-label-model)),
+.feed[data-view=transcript] .default-transcript .msg-label-name {display:none}
+.feed[data-view=transcript] .transcription-wrap {padding-top:0}
 .review-restore {min-width:0;font-size:13px}
 .review-restore summary {padding:9px 10px;color:var(--muted);cursor:pointer;border-radius:var(--radius-compact)}
 .review-restore summary:hover {background:var(--surface-soft);color:var(--text)}
@@ -396,16 +482,20 @@ button.transcription-time:hover {color:var(--accent);text-decoration:underline}
 .call-capture-panel #callPauseBtn {background:#ffffff18;color:#fff;border:1px solid #ffffff36}
 :root:not([data-theme=dark]) .call-capture-panel #callPauseBtn {background:var(--bg);color:var(--text);border-color:var(--line-strong)}
 .call-capture-panel #callPauseBtn:hover:enabled {background:var(--surface-soft);color:var(--text)}
-.processing-route,.dictation-entry {font-size:12px;color:var(--muted);line-height:1.45;overflow-wrap:anywhere}
-.dictation-entry {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.recording-controls:has(.call-capture-panel:is([data-mode=recording],[data-mode=finishing])) .dictation-entry {display:none}
+.recording-controls:has([data-mode=review]) .dictation-entry {position:absolute;top:10px;right:12px}
+.recording-controls:has([data-mode=review]) #dictationBtn {background:transparent;color:inherit;gap:6px;min-height:32px;font-weight:450}
+.recording-controls:has([data-mode=review]) #dictationBtn:hover {background:#6857ae14}
+:root[data-theme=dark] .recording-controls:has([data-mode=review]) #dictationBtn:hover {background:#ffffff19}
+.call-capture-panel[data-mode=ready] #callCaptureCaption {clip-path:inset(50%)}
 .history-load-status {display:flex;align-items:flex-start;flex-wrap:wrap;gap:5px;padding:8px;font-size:12px;color:var(--muted)}
 .history-load-status[hidden] {display:none}
 .history-main {display:grid;align-content:center;gap:2px;white-space:normal}
 .history-title {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.history-time {font-size:11px;font-weight:400;color:var(--muted)}
+.history-time {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:12px;font-weight:400;color:var(--muted)}
 .history-row:has(.history-actions button:nth-child(3)):is(:hover,:focus-within) .history-main {padding-right:84px}
-.folder-bar #folderActions {flex:none;width:30px;text-align:center;padding:0 2px;background-image:none;direction:ltr}
-.folder-bar #folderActions[hidden] {display:none}
+.folder-row .folder-menu {flex:none;width:30px;text-align:center;padding:0 2px;background-image:none;direction:ltr}
+.folder-row .folder-menu[hidden] {display:none}
 .transcription-wrap.is-reviewing .edit-turn {opacity:1}
 .review-field-label {display:flex!important;flex-direction:column;align-items:stretch!important;gap:5px}
 #reuseAnalysisModel {justify-self:start;white-space:normal}
@@ -413,6 +503,10 @@ button.transcription-time:hover {color:var(--accent);text-decoration:underline}
   background:#ffe5ec;color:#6b2035;border:1px solid #deb5c0
 }
 :root:not([data-theme=dark]) .call-capture-panel .call-voice-button[data-face="stop"]:hover:enabled {background:#ffcbd0}
+#callRecordBtn[data-face=stop]:disabled {
+  opacity:1;background:var(--surface-soft);color:var(--muted);border-color:var(--line-strong)
+}
+#callRecordBtn[data-face=stop]:disabled > .call-voice-stop {background:currentColor}
 #reuseAnalysisModel,#modelRouteKeyBtn {grid-column:2;grid-row:auto;margin-top:6px;max-width:100%}
 @container settings-content (max-width:460px) {
   #reuseAnalysisModel,#modelRouteKeyBtn {grid-column:1}
@@ -520,3 +614,174 @@ button.transcription-time:hover {color:var(--accent);text-decoration:underline}
 .integration-code>div {display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line);font-size:13px}
 .integration-client #mcpCheckCommand {width:fit-content;max-width:100%;padding:7px 10px;border-radius:6px;overflow-wrap:anywhere;background:var(--surface-muted);color:var(--text);font-size:12px;user-select:text}
 .integration-footer {margin:16px 0}
+
+/* Settings are a desktop preference pane, not a grid of dashboard cards.
+   Only the selected category scrolls. State and focus keep the studio accent. */
+.settings-window {
+  --settings-control-height:34px; --settings-row-padding:12px;
+  --settings-column-gap:20px; --settings-control-column:minmax(0,min(44%,242px));
+  --settings-divider:color-mix(in srgb,var(--line) 78%,transparent);
+  --settings-text-size:13px; --settings-text-weight:450; --settings-helper-size:13px;
+  --settings-pill-radius:var(--radius-pill); --settings-panel-radius:var(--radius-field);
+}
+.settings-window .settings-sidebar {min-width:0;background:var(--sidebar)}
+.settings-window .settings-sidebar h1 {margin:0 7px 12px;font-size:17px;font-weight:650;line-height:1.3}
+.settings-window .settings-search {height:34px;margin:0 0 18px;gap:7px;border-radius:var(--settings-pill-radius);background:var(--bg);padding-inline:11px}
+.settings-window .settings-search input {flex:1 1 0;width:0;padding:0;height:100%;font-size:var(--settings-text-size);font-weight:var(--settings-text-weight);box-shadow:none}
+.settings-window .settings-search:focus-within {outline:1px solid var(--focus)}
+.settings-window .settings-nav {gap:2px}
+.settings-window .settings-nav-label {padding:0 9px 5px;font-size:12px;letter-spacing:.015em;text-transform:none;color:var(--muted)}
+.settings-window .settings-nav-label:not(:first-child) {margin-top:19px}
+.settings-window .settings-category {min-height:34px;padding:6px 12px;gap:9px;border-radius:var(--settings-pill-radius);font-size:var(--settings-text-size);font-weight:var(--settings-text-weight);line-height:1.35}
+.settings-window .settings-category .icon {width:16px;height:16px;flex:0 0 16px}
+.settings-window .settings-category[aria-current=true] {background:var(--accent-soft);color:var(--accent);font-weight:var(--settings-text-weight);box-shadow:none}
+.settings-window .settings-category[aria-current=true] .icon {color:var(--accent)}
+.settings-window .settings-panel-header {padding-bottom:14px;border-bottom:1px solid var(--line);margin:0 0 18px}
+.settings-window .settings-panel-header h2 {font-size:22px;line-height:1.2;font-weight:640;letter-spacing:-.03em}
+.settings-window .settings-panel-header p {margin:4px 0 0;line-height:1.45}
+.settings-window .settings-panel h3 {font-size:13px;font-weight:650;letter-spacing:0;color:var(--text);line-height:1.4;margin-bottom:3px}
+.settings-window .settings-surface {background:transparent;border:0;border-radius:0;padding-inline:0;box-shadow:none}
+.settings-window .settings-panel>:is(.settings-group,.settings-surface):not([hidden])~:is(.settings-group,.settings-surface) {margin-top:24px}
+.settings-window .settings-surface>:is(.settings-field,.settings-row):not([hidden])~:is(.settings-field,.settings-row),.settings-window .report-type-option+.report-type-option {border-block-start:1px solid var(--settings-divider)}
+.settings-window :is(.settings-row h4,.settings-row label,.settings-row strong,.settings-field>label,.settings-field>span) {font-size:13px;font-weight:540}
+.settings-window :is(.settings-row p,.settings-row small,.settings-field small,.settings-summary,.settings-hint,.integration-footer,.integration-notice,.integration-remembered) {font-size:var(--settings-helper-size);line-height:1.45}
+.settings-window :is(.btn-small,.custom-select-trigger,.settings-field select,.settings-field input,.settings-inline input,#nativeShortcut) {border-radius:var(--settings-pill-radius);font-size:var(--settings-text-size);font-weight:var(--settings-text-weight)}
+.settings-window .btn-small {padding:6px 13px;min-height:32px;height:auto;white-space:normal;line-height:1.35}
+.settings-window :is(.custom-select-trigger,.settings-field select,.settings-field input,#nativeShortcut) {min-height:34px;height:34px}
+.settings-window .settings-disclosure {border-color:var(--settings-divider)}
+.settings-window .settings-disclosure>summary {padding:10px 0;font-size:13px;line-height:1.45;min-height:36px}
+.settings-window .settings-license>summary {font-size:12px}
+.settings-window .settings-switch {width:38px;height:24px}
+.settings-window .settings-switch-track {position:absolute;inset:2px 0;width:38px;height:20px}
+.settings-window .settings-switch-track::after {
+  top:2px;left:2px;width:calc(16px + var(--switch-growth,0px) * .8);height:16px;
+  transform:translateX(calc(var(--switch-offset,0px) * .9));
+}
+.settings-window .settings-apply {margin-top:0}
+.settings-window .report-type-option {min-height:35px;gap:10px;padding-block:4px;line-height:1.4}
+.settings-window .report-type-options h3 {margin-top:19px}
+.settings-window .report-template-row-actions {gap:1px}
+.settings-window .report-template-row-actions button {color:var(--muted);width:27px;height:27px}
+.settings-window .integration-badge {font-size:12px;padding:0;background:none}
+.settings-window .integration-badge.is-on {background:none}
+.settings-window .integration-heading {margin-bottom:0;gap:4px 12px}
+.settings-window .integration-heading h3 {margin-right:auto}
+.settings-window .integration-status {margin:0;min-height:0;font-size:12px;overflow-wrap:anywhere}
+.settings-window .integration-status.is-error {flex-basis:100%}
+.settings-window #whisperSetup .settings-key-link {margin:0 0 12px;font-size:var(--settings-text-size)}
+.settings-window .integration-notice {gap:9px;line-height:1.45;border:0;padding:10px 12px;margin-bottom:12px;background:var(--accent-soft);color:var(--text);border-radius:var(--settings-panel-radius)}
+.settings-window .integration-notice .icon {width:16px;height:16px;margin-top:1px;color:var(--accent)}
+.settings-window .integration-footer {max-width:70ch;margin:12px 0}
+.settings-window .integration-code {border-radius:var(--settings-panel-radius)}
+.settings-window .theme-settings {padding:0}
+.settings-window #settings-reports .settings-panel-header {display:grid;grid-template-columns:1fr auto;align-items:center;gap:0 8px}
+.settings-window #settings-reports .settings-panel-header h2 {grid-column:1;grid-row:1}
+.settings-window #settings-reports .settings-panel-header p {grid-column:1/-1;grid-row:2}
+.settings-window #newReportTemplate {grid-column:2;grid-row:1}
+.settings-window #settings-reports .settings-surface>.settings-field {border-block-end:0}
+@media(min-width:581px) {
+  .settings-window {grid-template-columns:clamp(174px,22vw,212px) minmax(0,1fr)}
+  .settings-window .settings-sidebar {padding:22px 10px}
+  .settings-window .settings-content {padding:23px clamp(18px,3.8vw,48px) 36px;background:var(--bg)}
+  .settings-window .settings-panel {max-width:800px}
+}
+@container settings-content (min-width:461px) {
+  .settings-window .settings-row>.settings-capture-controls {justify-self:end;width:100%;max-width:242px}
+  .settings-window #settings-capture .settings-actions {display:flex;flex-flow:row wrap}
+  .settings-window #settings-dictation .settings-capture-controls {min-width:0}
+  .settings-window #settings-dictation .settings-apply .btn {justify-self:end}
+  .settings-window .settings-field #modelRouteKeyBtn {grid-column:2;grid-row:3;justify-self:end}
+}
+@media(max-width:580px) {
+  .settings-window .settings-sidebar h1,.settings-window .settings-search {margin:0}
+  .settings-window .settings-nav {display:none}
+}
+.settings-window .settings-category:hover:not([aria-current=true]) {background:color-mix(in srgb,var(--text) 4%,transparent)}
+.settings-window .settings-category[aria-current=true]:hover {background:var(--accent-soft)}
+.settings-window .settings-search:focus-within {border-color:var(--focus);outline:none}
+.settings-window :is(.custom-select-label,.custom-select-option,#compactSettingsNav,#settingsMatches button) {
+  font-size:var(--settings-text-size);font-weight:var(--settings-text-weight)
+}
+.settings-window :is(#compactSettingsNav,#settingsMatches button) {border-radius:var(--settings-pill-radius)}
+.settings-window .custom-select-menu {border-radius:var(--settings-panel-radius);padding:5px}
+.settings-window .custom-select-option {border-radius:calc(var(--settings-panel-radius) - 5px);padding:8px 11px;min-height:33px}
+.settings-window .custom-select-option.is-selected {background:var(--accent-soft);color:var(--accent)}
+.settings-window .custom-select-trigger[aria-expanded=true] {border-color:var(--focus)}
+.settings-window :is(.settings-connection-key,.report-template-form,.report-template-document) {border-radius:var(--settings-panel-radius)}
+.settings-window .report-template-preview {border-radius:0 0 var(--settings-panel-radius) var(--settings-panel-radius)}
+.settings-window #mcpCheckCommand {border-radius:var(--settings-panel-radius)}
+.settings-window .theme-option-caption {font-weight:var(--settings-text-weight);font-size:var(--settings-text-size)}
+.settings-window .integration-client>label {font-size:var(--settings-text-size);font-weight:540}
+.settings-window .integration-folders h4 {font-size:var(--settings-text-size)}
+.settings-window .custom-select-option-description {font-size:var(--settings-helper-size)}
+.settings-window #settingsMatches button {line-height:1.4;padding:7px 10px;min-height:34px}
+.settings-window .report-template-modes .btn[aria-pressed=true] {border-radius:var(--settings-pill-radius)}
+.settings-window .settings-category:focus-visible {outline:2px solid var(--focus);outline-offset:-2px}
+.settings-window #showAllReportTypes:disabled {visibility:hidden}
+@media (hover:hover) and (pointer:fine) {
+  .settings-window .report-type-option:not(:hover):not(:focus-within) .report-template-row-actions {
+    opacity:.48;
+  }
+}
+
+/* Setting choices share a 16px icon column; marks are decorative, labels
+   identify the actual service and are never replaced with an icon alone. */
+.settings-window .model-select :is(.custom-select-trigger,.custom-select-option) {gap:8px}
+.settings-window .model-select :is(.model-select-icon,.custom-select-option>img,.custom-select-option>.icon,.model-icon) {
+  width:16px;height:16px;flex:0 0 16px;
+}
+.settings-window .model-select .model-select-icon>.icon {width:16px;height:16px}
+.settings-window .model-select :is(.model-select-icon,.custom-select-option)>.icon {stroke-width:1.75;color:inherit}
+.settings-window .model-select-icon:empty {display:none}
+
+/* Optical sizing within the shared 16px column. */
+.settings-window .model-icon:is([src$="/codex-openai.svg"],[src$="/nousresearch-hermes.svg"]) {padding:1px}
+.settings-window .model-icon:is([src$="/ollama.svg"],[src$="/openrouter.svg"]) {transform:scale(1.08)}
+.settings-window :is(.custom-select-option,.custom-select-trigger,.settings-key-link,summary):focus-visible {
+  outline:2px solid var(--focus);outline-offset:-2px
+}
+
+
+/* Folder navigation shares the settings typography. */
+.nav-rail :is(.sidebar-top .nav-item,.sidebar-footer .nav-item,.folder-row .nav-item,.history-main,.history-more),
+.nav-rail .folder-bar:has(+ #folderScope[hidden]) #newFolder {
+  font-family:inherit;font-size:13px;font-weight:450
+}
+.nav-rail .history-main[aria-current=true] {font-weight:550}
+.recent-transcripts {overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.recent-transcripts .recent-scroll {flex:none;max-height:none;overflow:visible}
+.recent-transcripts .folder-bar {flex:none}
+.folder-row {position:relative}
+.folder-row .nav-item {width:100%;flex:1}
+.folder-row .folder-create,.folder-row .folder-menu {
+  flex:none;width:27px;height:28px;min-height:0;padding:0;cursor:pointer;border:0;border-radius:9px;
+  color:var(--muted);background:transparent;opacity:0;position:absolute;right:3px;pointer-events:none
+}
+.folder-row .folder-menu {right:31px}
+.folder-row .folder-create .icon {width:16px;height:16px}
+.folder-row .folder-create:hover,.folder-row .folder-menu:hover {background-color:var(--field);color:var(--text)}
+.folder-row:is(:hover,:focus-within,:has([aria-expanded=true])) :is(.folder-create,.folder-menu) {opacity:1;pointer-events:auto}
+.folder-row:is(:hover,:focus-within,:has([aria-expanded=true])) .nav-item[aria-expanded] {padding-right:60px}
+.folder-row .folder-menu:focus-visible,.folder-row .folder-create:focus-visible {outline:2px solid var(--focus);outline-offset:-2px}
+.folder-row.drop-target {background:var(--accent-soft);box-shadow:inset 0 0 0 2px var(--accent)}
+.folder-row.drop-target .nav-item {color:var(--accent)}
+.history-main[draggable=true] {-webkit-user-drag:element;cursor:grab}
+.history-main[draggable=true]:active {cursor:grabbing}
+#folderScope #folderHistory {margin:2px 0 6px 18px;padding-left:7px;border-left:1px solid var(--line-strong)}
+#folderScope .history-day,#folderScope .history-time {display:none}
+#folderScope .history-main {padding-block:6px;min-height:32px}
+#folderScope .history-row {min-height:32px}
+#folderScope .history-empty {margin:0;padding:5px 8px;font-size:12px}
+#moveStatus:not(:empty) {padding:6px 9px;font-size:13px;color:var(--accent);overflow-wrap:anywhere}
+@media (hover:none) {
+  .folder-row :is(.folder-create,.folder-menu) {opacity:1;pointer-events:auto}
+  .folder-row .nav-item[aria-expanded] {padding-right:60px}
+}
+@media (max-width:700px) { .recent-transcripts {max-height:40vh} }
+
+#looseTitle {padding:12px 9px 6px;margin:0;font-size:13px;font-weight:550;color:var(--muted)}
+#looseHistory {min-height:75px;border-radius:var(--radius-compact)}
+#looseHistory.drop-target {background:var(--accent-soft);box-shadow:inset 0 0 0 2px var(--accent)}
+#looseHistory.drop-target #looseTitle {color:var(--accent)}
+.source-context {min-width:0;max-width:100%}
+#meetingDestination:not(:empty) {font-size:13px;color:var(--muted);margin-top:3px;overflow-wrap:anywhere}

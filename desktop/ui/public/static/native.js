@@ -53,34 +53,42 @@ async function nativeRecordingSignals(blob) {
     const { start, end, sampleRate } = data;
     const windowBytes = Math.max(1, Math.min(19200, Math.round(sampleRate / 10))) * 4;
     const batchBytes = windowBytes * 100;
-    const waveform = Array(48).fill(0);
+    // Channel detection still uses 100 ms windows. The preview needs finer time
+    // resolution for short clips and an average, not just the loudest word, for long ones.
     const totalFrames = Math.floor((end - start) / 4);
+    if (!totalFrames) return { mic: false, system: false, waveform: [], duration: 0 };
+    const waveform = Array(Math.min(256, totalFrames)).fill(0);
+    let frame = 0, binStart = 0, bin = 0, energy = 0;
+    let binEnd = Math.round(totalFrames / waveform.length);
     let micActive = 0, systemActive = 0, windows = 0;
     for (let offset = start; offset < end; offset += batchBytes) {
         const view = new DataView(await blob.slice(offset, Math.min(offset + batchBytes, end)).arrayBuffer());
         for (let pos = 0; pos + 4 <= view.byteLength;) {
             let mic = 0, system = 0, count = 0;
-            const startFrame = (offset - start + pos) / 4;
             const stop = Math.min(pos + windowBytes, view.byteLength);
             for (; pos + 4 <= stop; pos += 4) {
                 const left = view.getInt16(pos, true) / 32768, right = view.getInt16(pos + 2, true) / 32768;
-                mic += left * left; system += right * right; count++;
+                const leftPower = left * left, rightPower = right * right;
+                mic += leftPower; system += rightPower; count++;
+                energy += leftPower + rightPower;
+                if (++frame === binEnd) {
+                    waveform[bin++] = Math.sqrt(energy / (2 * (frame - binStart)));
+                    energy = 0;
+                    binStart = frame;
+                    binEnd = Math.round((bin + 1) * totalFrames / waveform.length);
+                }
             }
             const micLevel = Math.sqrt(mic / count);
             const systemLevel = Math.sqrt(system / count);
             if (micLevel >= 0.003) micActive++;
             if (systemLevel >= 0.003) systemActive++;
-            const level = Math.min(1, Math.max(micLevel, systemLevel) * 4);
-            const firstBar = Math.floor(startFrame * waveform.length / totalFrames);
-            const lastBar = Math.floor((startFrame + count - 1) * waveform.length / totalFrames);
-            for (let bar = firstBar; bar <= lastBar; bar++) waveform[bar] = Math.max(waveform[bar], level);
             windows++;
         }
     }
     return {
         mic: windows > 0 && micActive >= Math.min(windows, 2),
         system: windows > 0 && systemActive >= Math.min(windows, 2),
-        waveform,
+        waveform, duration: totalFrames / sampleRate,
     };
 }
 
@@ -197,7 +205,7 @@ async function toggleCallRecording() {
             const playback = document.getElementById('audioPlayback');
             playback.src = URL.createObjectURL(recordedBlob);
             callRecordingPendingRead = false;
-            callVoice.review(signal?.waveform);
+            callVoice.review(signal?.waveform, signal?.duration);
             updatePrimaryActionState();
             const channelWarning = !signal?.system ? 'Системный звук не подтверждён.' : !signal.mic ? 'Сигнал микрофона не подтверждён.' : '';
             status.textContent = (channelWarning + callRecordingWarning).trim();

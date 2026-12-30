@@ -3,36 +3,21 @@ const callVoice = (() => {
     const panel = document.getElementById('callCapturePanel');
     const caption = document.getElementById('callCaptureCaption');
     const timer = document.getElementById('callCaptureTimer');
-    const waveform = panel.querySelector('.call-waveform-bars');
-    const playedWaveform = panel.querySelector('.call-waveform-played');
+    const playhead = panel.querySelector('.review-playhead');
     const ring = panel.querySelector('.call-voice-ring');
     const pause = document.getElementById('callPauseBtn');
     const control = document.getElementById('callRecordBtn');
     const audio = document.getElementById('audioPlayback');
     const feedback = document.getElementById('recordingStatus');
     const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
-    const setRibbonLevel = createVoiceRibbon(panel, reducedMotion);
+    const ribbon = createVoiceRibbon(panel, reducedMotion);
     const sampleMs = 70;
-    const barPitch = 5;
-    const restLevel = 0.12;
-    const bars = Array.from({ length: 49 }, () => document.createElement('span'));
-    const playedBars = bars.slice(0, 48).map(() => document.createElement('span'));
-    const samples = bars.map(() => restLevel);
-    waveform.append(...bars);
-    playedWaveform.append(...playedBars);
     let session = null;
     let changing = false;
-    let frame = null;
     let pollTimer = null;
-    let lastFrame = 0;
-    let phase = 0;
-    let ringLevel = 0;
     let playbackFrame = null;
     let playbackRequest = null;
-
-    function renderBars(levels) {
-        bars.forEach((bar, i) => { bar.style.transform = `scaleY(${(levels[i] ?? restLevel).toFixed(3)})`; });
-    }
+    let reviewDuration = 0;
 
     function setControl(face, label) {
         control.dataset.face = face;
@@ -40,40 +25,11 @@ const callVoice = (() => {
         control.title = label;
     }
 
-    function animate(now) {
-        const dt = Math.min(now - lastFrame, 100);
-        lastFrame = now;
-        phase += dt / sampleMs;
-        while (phase >= 1) {
-            phase -= 1;
-            samples.shift();
-            samples.push(Math.max(restLevel, Math.min(1, session.level)));
-            setRibbonLevel(session.level);
-        }
-        waveform.style.transform = `translateX(${-phase * barPitch}px)`;
-        renderBars(samples);
-        ringLevel += (samples.at(-1) - ringLevel) * 0.18;
-        const lift = Math.max(0, ringLevel - restLevel);
-        ring.style.transform = `scale(${1 + lift * 0.22})`;
-        ring.style.opacity = 0.4 + lift * 0.8;
-        frame = requestAnimationFrame(animate);
-    }
-
     function updateWaveform() {
-        if (frame !== null) cancelAnimationFrame(frame);
-        frame = null;
-        ring.style.opacity = '';
-        ring.style.transform = '';
-        if (!session) return;
-        if (session.paused || reducedMotion.matches) {
-            waveform.style.transform = '';
-            renderBars(session.paused ? samples.fill(restLevel) : bars.map((_, i) =>
-                0.25 + 0.5 * Math.abs(Math.sin(i * 0.55) * Math.cos(i * 0.21))));
-            phase = 0;
-            return;
-        }
-        lastFrame = performance.now();
-        frame = requestAnimationFrame(animate);
+        const level = session && !session.paused ? Math.max(0, Math.min(1, session.level || 0)) : 0;
+        ribbon.setLevel(level);
+        ring.style.opacity = !level || reducedMotion.matches ? '0' : String(0.35 + level * 0.6);
+        ring.style.transform = reducedMotion.matches ? '' : `scale(${1 + level * 0.18})`;
     }
 
     function showElapsed(ms) {
@@ -84,9 +40,10 @@ const callVoice = (() => {
     }
 
     function updatePlayhead() {
-        const duration = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
+        const duration = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : reviewDuration;
         const progress = duration ? Math.min(1, audio.currentTime / duration) : 0;
-        playedWaveform.style.clipPath = `inset(0 ${100 * (1 - progress)}% 0 0)`;
+        playhead.hidden = progress <= 0 || audio.ended;
+        playhead.style.width = `${100 * progress}%`;
         const position = audio.paused && audio.currentTime === 0 ? duration : audio.currentTime;
         showElapsed(position * 1000);
     }
@@ -117,10 +74,13 @@ const callVoice = (() => {
                     current.paused = status.paused;
                     feedback.textContent = '';
                     renderState();
-                }
+                } else updateWaveform();
             }
         } catch {
-            if (session === current && current.revision === revision) current.level = 0;
+            if (session === current && current.revision === revision) {
+                current.level = 0;
+                updateWaveform();
+            }
         } finally {
             if (session === current) pollTimer = setTimeout(() => void poll(current), sampleMs);
         }
@@ -165,7 +125,7 @@ const callVoice = (() => {
         session = null;
         clearTimeout(pollTimer);
         updateWaveform();
-        waveform.style.transform = '';
+        playhead.hidden = true;
         pause.hidden = true;
         delete panel.dataset.paused;
     }
@@ -175,10 +135,8 @@ const callVoice = (() => {
         get reviewing() { return panel.dataset.mode === 'review'; },
         start(systemAudio) {
             session = { systemAudio, paused: false, level: 0, revision: 0 };
-            setRibbonLevel(0);
-            samples.fill(restLevel);
-            phase = 0;
-            ringLevel = 0;
+            ribbon.setReview(null);
+            playhead.hidden = true;
             showElapsed(0);
             panel.dataset.mode = 'recording';
             setControl('stop', 'Завершить запись');
@@ -191,11 +149,11 @@ const callVoice = (() => {
             panel.dataset.mode = 'finishing';
             caption.textContent = 'Готовим запись';
         },
-        review(levels = []) {
+        review(levels = [], duration = 0) {
+            // WebKit can defer reading the blob metadata until the first play.
+            reviewDuration = duration;
             panel.dataset.mode = 'review';
-            const review = playedBars.map((_, i) => Math.max(restLevel, levels[i] ?? 0));
-            renderBars(review);
-            playedBars.forEach((bar, i) => { bar.style.transform = `scaleY(${review[i].toFixed(3)})`; });
+            ribbon.setReview(levels);
             caption.textContent = 'Запись готова';
             syncPlayback();
         },
@@ -203,7 +161,8 @@ const callVoice = (() => {
             stopCapture();
             panel.dataset.mode = retry ? 'retry' : 'ready';
             syncPlayback();
-            renderBars(samples.fill(restLevel));
+            ribbon.setReview(null);
+            reviewDuration = 0;
             showElapsed(0);
             const label = retry ? 'Получить запись повторно' : 'Начать запись';
             caption.textContent = retry ? label : 'Готово к записи';

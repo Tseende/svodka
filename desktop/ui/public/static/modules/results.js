@@ -130,7 +130,10 @@ function renderHistoryLoadStatus(message = '') {
     status.hidden = !message;
     document.getElementById('historyLoadMessage').textContent = message;
 }
-async function loadHistory({ append = false } = {}) {
+async function loadHistory({ append = false, skipFolder = false } = {}) {
+    if (!append && !skipFolder) void meetingLibrary.loadFolder?.();
+    const heading = document.getElementById('looseTitle');
+    if (heading) heading.textContent = historyQuery ? 'Результаты поиска' : 'Встречи';
     const historyList = document.getElementById('historyList');
     if (!historyList) return;
 
@@ -140,7 +143,7 @@ async function loadHistory({ append = false } = {}) {
     more.disabled = true;
     const offset = append ? historyOffset : 0;
     const params = new URLSearchParams({ limit: String(HISTORY_LIMIT), offset: String(offset) });
-    if (meetingLibrary.folder) params.set('folder_id', meetingLibrary.folder);
+    if (!historyQuery) params.set('unfiled','true');
     if (oldestFirst) params.set('oldest', 'true');
     if (historyQuery) {
         params.set('q', historyQuery);
@@ -220,7 +223,6 @@ async function loadTranscriptHits(query, offset = 0) {
     }
     try {
         const params = new URLSearchParams({ q: query, limit: String(TRANSCRIPT_HIT_LIMIT + 1), offset: String(offset) });
-        if (meetingLibrary.folder) params.set('folder_id', meetingLibrary.folder);
         const response = await fetch(`${API_BASE_URL}/api/history/search?${params}`);
         if (!response.ok) throw new Error('Transcript search failed');
         const data = await response.json();
@@ -316,13 +318,7 @@ function historyElement(tag, className, text) {
 function renderHistoryEmpty(historyList) {
     historyList.appendChild(historyElement('p', 'history-empty', historyQuery
         ? 'В названиях и отчётах совпадений нет.'
-        : meetingLibrary.folder ? 'В папке пока нет встреч.' : 'Здесь появятся сохранённые встречи.'));
-    if (!historyQuery && meetingLibrary.folder) {
-        const all = historyElement('button', 'btn btn-quiet btn-small', 'Показать все встречи');
-        all.type = 'button';
-        all.onclick = () => meetingLibrary.showAll();
-        historyList.appendChild(all);
-    }
+        : document.getElementById('folderScope').hidden ? 'Встреч пока нет.' : 'Сюда можно перетащить встречу из папки.'));
 }
 
 function syncRecentSelection() {
@@ -362,6 +358,7 @@ function buildHistoryRow(item) {
     remove.setAttribute('aria-label', 'Удалить встречу');
     remove.appendChild(appIcon('i-trash'));
     remove.addEventListener('click', () => deleteAnalysis(item.id));
+    meetingLibrary.enableDrag(main,item);
     meetingLibrary.addMove(actions,item);
     actions.append(rename, remove);
     row.appendChild(actions);

@@ -41,17 +41,39 @@ function shortModelName(model) {
     return (MODEL_LABELS[model] || model || '').split(' — ')[0];
 }
 
-function modelIcon(model) {
-    const brand = MODEL_BRANDS.get(model.split('/')[0]);
+// Keep routing mode, exact model family, and MCP clients distinct. Do not infer
+// a brand from arbitrary Ollama names or unknown model IDs.
+function modelIconIdentity(model, controlId = '') {
+    if (controlId === 'textProvider' && !model) return { symbol: 'settings-icon-ban' };
+    if (controlId === 'transcriptionMode') {
+        return { symbol: model === 'cloud' ? 'settings-icon-cloud' : 'settings-icon-device-desktop' };
+    }
+    if (controlId === 'localAsr') {
+        return model === 'tinyasr' ? { brand: 'telegram' } : { symbol: 'settings-icon-waveform' };
+    }
+    if (controlId === 'mcpClient') {
+        const brand = new Map([['codex', 'codex-openai'], ['claude', 'claude-code'], ['hermes', 'nousresearch-hermes']]).get(model);
+        return brand ? { brand } : { symbol: 'settings-icon-robot' };
+    }
+    if (controlId === 'ollamaModel') return { symbol: 'settings-icon-brain' };
+    const brand = model === 'ollama' ? 'ollama'
+        : /^deepseek-(?:flash|v4-pro)$/.test(model) ? 'deepseek'
+        : MODEL_BRANDS.get(model.split('/')[0]);
+    return brand ? { brand } : { symbol: model === 'local' ? 'i-microphone' : 'i-sparkles' };
+}
+
+function modelIcon(model, controlId = '') {
+    const { brand, symbol } = modelIconIdentity(model, controlId);
     if (brand) {
         const icon = document.createElement('img');
         icon.className = 'model-icon';
-        icon.classList.toggle('is-monochrome', ['openai', 'openrouter', 'qwen'].includes(brand));
+        icon.classList.toggle('is-monochrome', ['openai', 'openrouter', 'qwen', 'ollama', 'codex-openai', 'nousresearch-hermes'].includes(brand));
         icon.src = `/static/vendor/thesvg/${brand}.svg`;
         icon.alt = '';
+        icon.setAttribute('aria-hidden', 'true');
         return icon;
     }
-    return appIcon(model === 'local' ? 'i-microphone' : 'i-sparkles');
+    return appIcon(symbol);
 }
 
 function fillModelSelect(el, models, selected) {
@@ -93,7 +115,7 @@ function fillReasoningSelect(el, levels, selected) {
 
 const KEY_PROVIDERS = {
     openrouter: { name: 'OpenRouter', placeholder: 'sk-or-v1-…', url: 'https://openrouter.ai/keys',
-        description: 'Ключ для OpenRouter. Для текста выберите маршрут ниже; для облачной расшифровки нужен отдельный выбор режима.' },
+        description: 'Ключ для OpenRouter. Используйте его для отчётов или облачной расшифровки. Каждый режим включается отдельно.' },
     deepseek: { name: 'DeepSeek', placeholder: 'sk-…', url: 'https://platform.deepseek.com/api_keys',
         description: 'Сохранение ключа само по себе не переключает провайдера текста.' },
 };
@@ -170,6 +192,7 @@ function syncSettingsActions() {
     document.getElementById('saveKeyBtn').disabled = savingSettings || !key;
     document.getElementById('disconnectProviderBtn').disabled = savingSettings;
     let connectionDirty = keyDrafts.size > 0;
+    let transcriptionDirty = false;
     for (const [group, { button, section }] of Object.entries(settingsGroups)) {
         const changes = settingChanges(group);
         const dirty = Object.keys(changes).length > 0;
@@ -177,8 +200,8 @@ function syncSettingsActions() {
             || document.getElementById(section).hidden
             || (group === 'models' && document.getElementById('textProvider').value === 'ollama'
                 && !verifiedOllamaModels.has(document.getElementById('ollamaModel').value));
-        if (group === 'transcription') setSettingsDirty(group, dirty);
-        else connectionDirty ||= dirty;
+        if (group === 'models') connectionDirty ||= dirty;
+        else transcriptionDirty ||= dirty;
     }
     const options = document.getElementById('modelOptions');
     const changed = id => savedValues.has(id) && savedValues.get(id) !== document.getElementById(id).value;
@@ -188,6 +211,7 @@ function syncSettingsActions() {
     processing.hidden = ['providerWhisper', 'providerCleanup'].every(id => document.getElementById(id).hidden);
     processing.toggleAttribute('data-pending', ['whisper','cleanup'].some(group => Object.keys(settingChanges(group)).length));
     setSettingsDirty('connection', connectionDirty);
+    setSettingsDirty('transcription', transcriptionDirty);
 }
 
 // Credentials and consent to use a particular route are separate.
@@ -203,6 +227,10 @@ function modelChoices(s, provider) {
 function syncRouteDraft() {
     const provider = document.getElementById('textProvider').value;
     const local = provider === 'ollama';
+    const note = document.getElementById('textProcessingNote');
+    if (note) note.textContent = local ? 'Расшифровку обработает ваш сервер Ollama.'
+        : provider ? 'Для отчёта или чата текст будет отправлен в ' + KEY_PROVIDERS[provider].name + '.'
+        : 'Для отчётов и чата текст не отправляется.';
     document.getElementById('modelOptions').hidden = local || !provider;
     document.getElementById('upstreamField').hidden = provider !== 'openrouter';
     document.getElementById('ollamaAddressField').hidden = !local;
@@ -279,7 +307,7 @@ async function checkOllama() {
         verifiedOllamaModels = new Set(models);
         setSettingsFeedback('ollamaStatus', !models.length ? 'Ollama доступна. Скачайте текстовую модель в Ollama и повторите проверку.'
             : missing ? 'Сохранённая модель недоступна. Выберите другую.'
-            : 'Ollama доступна. Текст обрабатывается на этом компьютере.', Boolean(missing));
+            : 'Сервер Ollama доступен.', Boolean(missing));
     } catch (error) {
         if (request === ollamaRequest) setSettingsFeedback('ollamaStatus', error.message, true);
     } finally {
@@ -302,7 +330,7 @@ function renderConnectionRouting() {
 
     const provider = activeTextProvider(connectionSettings);
     document.getElementById('textProviderRoute').textContent = provider
-        ? [provider === 'ollama' ? 'Ollama (локально)' : KEY_PROVIDERS[provider].name, provider === 'openrouter' ? connectionSettings.openrouter_upstream : '', connectionSettings.analysis_model, connectionSettings.analysis_route ? '' : 'маршрут не готов'].filter(Boolean).join(' · ')
+        ? [provider === 'ollama' ? 'Ваш сервер Ollama' : KEY_PROVIDERS[provider].name, provider === 'openrouter' ? connectionSettings.openrouter_upstream : '', connectionSettings.analysis_model, connectionSettings.analysis_route ? '' : 'маршрут не готов'].filter(Boolean).join(' · ')
         : 'Не выбран. Текст не отправляется.';
 
     let transcriptionRoute = connectionSettings.local_asr === 'tinyasr' ? 'Локально · TinyASR' : 'Локально · GigaAM';
@@ -329,7 +357,7 @@ function renderProviderStatus() {
     const disconnect = document.getElementById('disconnectProviderBtn');
     disconnect.hidden = !saved;
     disconnect.textContent = 'Отключить ' + KEY_PROVIDERS[selectedKeyProvider].name;
-    document.getElementById('providerWhisper').hidden = !(selectedKeyProvider === 'openrouter' && saved);
+
 
     document.getElementById('providerDescription').textContent = KEY_PROVIDERS[selectedKeyProvider].description;
 }
@@ -397,6 +425,7 @@ function renderSettings(s, applied = {}) {
         savedValues.set(address.id, url);
         savedValues.set(localModel.id, s.ollama_model || '');
     }
+    document.getElementById('providerWhisper').hidden = !s.openrouter_configured;
     cleanup.disabled = !s.analysis_route;
     document.getElementById('providerCleanup').hidden = cleanup.disabled;
     // A provider change is not consent for the new destination; require another cleanup opt-in.
@@ -486,7 +515,7 @@ async function loadSettings() {
         retry.hidden = loadError.hidden = false;
         setSettingsFeedback('connectionLoadError', 'Нет связи с локальным сервисом.', true);
         for (const { hint } of Object.values(settingsGroups)) {
-            setSettingsFeedback(hint, 'Не удалось загрузить настройки. Повторите загрузку в разделе «Модели ИИ».', true);
+            setSettingsFeedback(hint, 'Не удалось загрузить настройки. Повторите загрузку в разделе «Отчёты и чат».', true);
         }
     }
 }
@@ -588,6 +617,14 @@ function revealSettingsTarget(target) {
     for (let d = target?.parentElement?.closest('details'); d; d = d.parentElement?.closest('details')) d.open = true;
 }
 
+// Do not change consent, credentials or provider while searching for an unavailable option.
+function settingsSearchPrerequisite(targetId) {
+    if (targetId === 'modelTranscriptionButton') return ['transcription', 'connectOpenRouterForWhisper'];
+    if (targetId === 'callTranscriptCleanup' || targetId === 'modelChatButton') return ['connection', 'textProviderButton'];
+    if (targetId === 'localAsrButton') return ['transcription', 'transcriptionModeButton'];
+    return null;
+}
+
 function initSettingsWorkspace() {
     const view = document.querySelector('.settings-view');
     const categories = [...view.querySelectorAll('[data-settings-panel]')];
@@ -605,17 +642,18 @@ function initSettingsWorkspace() {
     const matches = document.getElementById('settingsMatches');
     const topics = [
         ['capture', 'Папка для записей', 'путь аудио сохранение', 'chooseRecordingFolder'],
-        ['capture', 'Диктовка и сочетание клавиш', 'горячие клавиши шорткат', 'nativeShortcut'],
-        ['capture', 'Вставка в активное поле', 'буфер обмена', 'nativeAutoPaste'],
-        ['transcription', 'Хранить аудио встреч', 'история прослушивание реплик', 'keepPlayback'],
-        ['integrations', 'Доступ для ИИ-агентов', 'локальный MCP Codex Claude Code Hermes папки настройки доступа интеграции', 'enableMcp'],
-        ['transcription', 'Распознавание речи', 'расшифровка локально облако GigaAM TinyASR Telegram Whisper', 'transcriptionModeTitle'],
+        ['dictation', 'Диктовка и сочетание клавиш', 'горячие клавиши шорткат', 'nativeShortcut'],
+        ['dictation', 'Вставка в активное поле', 'буфер обмена', 'nativeAutoPaste'],
+        ['capture', 'Аудио в истории', 'хранить аудио встреч прослушивание реплик библиотека', 'keepPlayback'],
+        ['integrations', 'Доступ для ИИ-агентов', 'локальный MCP ассистент ассистенты Codex Claude Code Hermes папки настройки доступа интеграции', 'enableMcp'],
+        ['transcription', 'Распознавание речи', 'расшифровка локально облако обработка аудио', 'transcriptionModeTitle'],
         ['connection', 'Подключение провайдера', 'API ключ OpenRouter DeepSeek облачные модели', 'keyProviderButton'],
-        ['connection', 'Модели отчётов и чата', 'отчеты ИИ Ollama олама оллама локальные модели', 'providerModelsTitle'],
+        ['connection', 'Модели отчётов и чата', 'отчеты ИИ Ollama олама оллама локальные модели обработка текста сервис', 'textProviderButton'],
         ['connection', 'Чат и глубина анализа', 'рассуждения размышления модель чата', 'modelChatButton'],
-        ['connection', 'Куда уходят данные сейчас', 'получатель маршрут конфиденциальность', 'connectionRouting'],
-        ['connection', 'Облачная расшифровка', 'Whisper модель аудио', 'modelTranscriptionButton'],
-        ['connection', 'Правка текста', 'исправлять расшифровку', 'callTranscriptCleanup'],
+        ['connection', 'Куда отправляются данные', 'получатель маршрут конфиденциальность', 'connectionRouting'],
+        ['transcription', 'Облачная расшифровка', 'Whisper модель аудио', 'modelTranscriptionButton'],
+        ['transcription', 'Правка текста', 'исправлять расшифровку', 'callTranscriptCleanup'],
+        ['transcription', 'Модель распознавания', 'локальные модели GigaAM TinyASR Telegram скачать лицензии язык', 'localAsrButton'],
         ['reports', 'Шаблоны отчётов', 'редактор анализ', 'settings-reports-title'],
         ['reports', 'Настройки анализа', 'длина объём', 'reportDefaultsTitle'],
         ['general', 'Тема оформления', 'светлая тёмная системная', 'settings-theme-title'],
@@ -647,11 +685,15 @@ function initSettingsWorkspace() {
                         : activeTextProvider(connectionSettings);
                     if (provider) selectKeyProvider(provider);
                 }
-                if (targetId === 'modelTranscriptionButton' && connectionSettings?.openrouter_configured) selectKeyProvider('openrouter');
+
                 let target = document.getElementById(targetId);
                 if (target?.closest('[hidden]')) {
-                    const fallback = targetId === 'modelTranscriptionButton' ? 'keyProviderButton' : 'textProviderButton';
-                    target = document.getElementById(fallback);
+                    const prerequisite = settingsSearchPrerequisite(targetId);
+                    if (prerequisite) {
+                        const [destination, control] = prerequisite;
+                        if (section !== destination) categories.find(item => item.dataset.settingsPanel === 'settings-' + destination).click();
+                        target = document.getElementById(control);
+                    }
                 }
                 if (target?.tagName === 'DETAILS') target = target.querySelector('summary');
                 if (target) revealSettingsTarget(target);
@@ -674,7 +716,11 @@ function initSettingsWorkspace() {
     search.addEventListener('keydown', event => {
         if (event.isComposing) return;
         if (event.key === 'Escape') clearSearch();
-        if (event.key === 'Enter') matches.querySelector('button')?.click();
+        if (event.key === 'Enter' && !matches.hidden) {
+            // Moving focus to a button in keydown must not activate it on the same keystroke.
+            event.preventDefault();
+            matches.querySelector('button')?.click();
+        }
     });
 
     for (const category of categories) {

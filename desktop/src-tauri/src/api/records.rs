@@ -215,6 +215,8 @@ async fn save(State(state): State<AppState>, form: Multipart) -> ApiResult<Json<
 
 #[derive(Deserialize)]
 struct HistoryQuery {
+    #[serde(default)]
+    unfiled: bool,
     folder_id: Option<i64>,
     oldest: Option<bool>,
     limit: Option<i64>,
@@ -234,6 +236,7 @@ async fn history(
                 query.q.as_deref(),
                 query.oldest.unwrap_or(false),
                 query.folder_id,
+                query.unfiled,
             )
         })
         .await?;

@@ -503,19 +503,23 @@ mod tests {
         assert!(db.move_meeting(id, Some(a)).unwrap());
         assert_eq!(db.search_in("пят", 10, 0, Some(a)).unwrap().len(), 1);
         assert!(db
-            .history_in(10, 0, Some("пятница"), false, Some(b))
+            .history_in(10, 0, Some("пятница"), false, Some(b), false)
             .unwrap()
             .is_empty());
         assert_eq!(db.folder(Some(a), "Релиз").unwrap(), Some(a));
         assert!(db.move_meeting(id, Some(b)).unwrap());
         assert!(db.search_in("пят", 10, 0, Some(a)).unwrap().is_empty());
         assert_eq!(
-            db.history_in(10, 0, Some("пятница"), false, Some(b))
+            db.history_in(10, 0, Some("пятница"), false, Some(b), false)
                 .unwrap()
                 .len(),
             1
         );
+        let unfiled = || db.history_in(10, 0, None, false, None, true).unwrap();
+        assert!(unfiled().is_empty());
+        assert_eq!(db.get_history(10, 0, None, false).unwrap().len(), 1);
         assert!(db.remove_folder(b).unwrap());
+        assert_eq!(unfiled().len(), 1);
         assert!(db.get_analysis(id).unwrap().unwrap()["folder_id"].is_null());
         assert!(!db.move_meeting(id, Some(b)).unwrap());
         assert_eq!(db.search_in("пят", 10, 0, None).unwrap().len(), 1);

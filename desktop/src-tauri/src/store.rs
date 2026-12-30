@@ -274,7 +274,7 @@ impl Store {
         query: Option<&str>,
         oldest: bool,
     ) -> rusqlite::Result<Vec<Value>> {
-        self.history_in(limit, offset, query, oldest, None)
+        self.history_in(limit, offset, query, oldest, None, false)
     }
     pub fn history_in(
         &self,
@@ -283,6 +283,7 @@ impl Store {
         query: Option<&str>,
         oldest: bool,
         folder: Option<i64>,
+        unfiled: bool,
     ) -> rusqlite::Result<Vec<Value>> {
         let conn = self.connect()?;
         let order = if oldest { "ASC" } else { "DESC" };
@@ -301,7 +302,7 @@ impl Store {
                 needle,
             )
         };
-        rows(&conn, &format!("SELECT id,timestamp,analysis_type,analysis_type_label,length_mode,title,substr(coalesce(nullif(analysis_result,''),transcription),1,200) AS preview,analysis_result='' AS transcription_only,model_used,original_filename,transcription_requested_mode,transcription_partial,transcription_used_mode,transcription_engine,transcription_elapsed_seconds,transcription_cost_usd,transcription_fallback_reason,analysis_model_requested,analysis_model_used,analysis_model_fallback_reason,speaker_attribution,diarization_status,diarization_failure_reason,diarization_model,diarization_speakers,diarization_elapsed_seconds,diarization_backend,gigaam_backend,transcription_models_used,report_word_count,report_was_compressed,report_was_truncated,report_status,report_error_code,report_error_message,report_route,cleanup_route,capture_partial,folder_id FROM analysis_history WHERE {filter} AND (?4 IS NULL OR folder_id=?4) ORDER BY id {order} LIMIT ?2 OFFSET ?3"), params![needle,limit,offset,folder])
+        rows(&conn, &format!("SELECT id,timestamp,analysis_type,analysis_type_label,length_mode,title,substr(coalesce(nullif(analysis_result,''),transcription),1,200) AS preview,analysis_result='' AS transcription_only,model_used,original_filename,transcription_requested_mode,transcription_partial,transcription_used_mode,transcription_engine,transcription_elapsed_seconds,transcription_cost_usd,transcription_fallback_reason,analysis_model_requested,analysis_model_used,analysis_model_fallback_reason,speaker_attribution,diarization_status,diarization_failure_reason,diarization_model,diarization_speakers,diarization_elapsed_seconds,diarization_backend,gigaam_backend,transcription_models_used,report_word_count,report_was_compressed,report_was_truncated,report_status,report_error_code,report_error_message,report_route,cleanup_route,capture_partial,folder_id FROM analysis_history WHERE {filter} AND (?4 IS NULL OR folder_id=?4) AND (NOT ?5 OR folder_id IS NULL) ORDER BY id {order} LIMIT ?2 OFFSET ?3"), params![needle,limit,offset,folder,unfiled])
     }
     pub fn get_analysis(&self, id: i64) -> rusqlite::Result<Option<Value>> {
         one(

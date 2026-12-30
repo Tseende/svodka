@@ -69,7 +69,7 @@ function syncCustomSelect(select) {
     triggerLabel.title = label;
     trigger.disabled = select.disabled || !wrapper.querySelector('.custom-select-option:not([hidden]):not([disabled])');
     const icon = wrapper.querySelector('.model-select-icon');
-    if (icon) icon.replaceChildren(...(selected?.value ? [modelIcon(selected.value)] : []));
+    if (icon) icon.replaceChildren(...(selected && (selected.value || select.id === 'textProvider') ? [modelIcon(selected.value, select.id)] : []));
 
     for (const option of wrapper.querySelectorAll('.custom-select-option')) {
         const isSelected = option.dataset.value === selected?.value;
@@ -95,7 +95,7 @@ function renderCustomSelectOptions(select) {
         button.disabled = option.disabled;
         button.tabIndex = -1;
         button.setAttribute('role', 'option');
-        if (withIcons) button.append(modelIcon(option.value));
+        if (withIcons) button.append(modelIcon(option.value, select.id));
         if (option.dataset.description) {
             const copy = document.createElement('span');
             const description = document.createElement('small');
@@ -115,7 +115,12 @@ function renderCustomSelectOptions(select) {
 function positionCustomSelectMenu(wrapper, menu) {
     const bounds = wrapper.getBoundingClientRect();
     const scrollArea = wrapper.closest('.settings-content,.app-main-content')?.getBoundingClientRect();
-    const spaceBelow = Math.min(window.innerHeight, scrollArea?.bottom ?? Infinity) - bounds.bottom;
+    // A long template list must leave pause and stop reachable while recording.
+    const capture = wrapper.closest('#quickSettings')
+        ? document.querySelector('#callCapturePanel[data-mode="recording"] #callRecordBtn')
+        : null;
+    const spaceBelow = Math.min(window.innerHeight, scrollArea?.bottom ?? Infinity,
+        capture?.getBoundingClientRect().top ?? Infinity) - bounds.bottom;
     const spaceAbove = bounds.top - Math.max(0, scrollArea?.top ?? 0);
     const openUp = spaceBelow < Math.min(menu.scrollHeight, 300) + 8 && spaceAbove > spaceBelow;
     wrapper.classList.toggle('open-up', openUp);
@@ -330,7 +335,7 @@ function initReportTypeVisibility(select) {
             let previousGroup;
             for (const [index, row] of labels.entries()) {
                 const group = Number(select.options[index].dataset.reportTemplate) < 0
-                    ? 'По умолчанию' : 'Мои шаблоны';
+                    ? 'Встроенные' : 'Мои шаблоны';
                 if (group !== previousGroup) {
                     const heading = document.createElement('h3');
                     heading.textContent = group;

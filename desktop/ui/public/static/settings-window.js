@@ -14,7 +14,7 @@ function updateTranscriptionHint() {
     document.getElementById('transcriptionAudioDestination').textContent = local
         ? 'Аудио остаётся на компьютере.'
         : 'Аудио отправляется в OpenRouter для расшифровки.';
-    document.getElementById('connectOpenRouterForWhisper').hidden = !connectionSettings || connectionSettings.openrouter_configured;
+    document.getElementById('whisperSetup').hidden = !connectionSettings || connectionSettings.openrouter_configured;
 }
 
 const actions = [
@@ -70,7 +70,7 @@ document.getElementById('modelRouteKeyBtn').addEventListener('click', () => {
  document.getElementById('checkOllama').addEventListener('click', checkOllama);
 document.getElementById('ollamaModel').addEventListener('change', event => {
     if (verifiedOllamaModels.has(event.target.value)) {
-        setSettingsFeedback('ollamaStatus', 'Ollama доступна. Текст обрабатывается на этом компьютере.');
+        setSettingsFeedback('ollamaStatus', 'Сервер Ollama доступен.');
     }
 });
 document.getElementById('ollamaUrl').addEventListener('input', () => {

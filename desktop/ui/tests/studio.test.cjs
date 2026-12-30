@@ -73,7 +73,7 @@ test('result tabs render a transcript once and keep unavailable views closed', (
 });
 
 test('settings search opens the matching panel and provider, Escape cancels navigation', () => {
-    const panels = ['general', 'capture', 'connection', 'reports', 'transcription', 'integrations'].map(section => ({
+    const panels = ['general', 'capture', 'dictation', 'connection', 'reports', 'transcription', 'integrations'].map(section => ({
         id: 'settings-' + section, querySelector: () => ({ focus() {} }),
     }));
     const categories = panels.map(panel => ({
@@ -102,12 +102,14 @@ test('settings search opens the matching panel and provider, Escape cancels navi
     function search(value, key = 'Enter') {
         settingsSearch.value = value;
         settingsSearch.input();
-        settingsSearch.keydown({ key });
+        let prevented = false;
+        settingsSearch.keydown({ key, preventDefault() { prevented = true; } });
+        assert.equal(prevented, key === 'Enter');
         assert.equal(settingsMatches.hidden, true);
         assert.equal(settingsSearch.value, '');
     }
     search('горячие клавиши');
-    assert.equal(panels.find(p => !p.hidden).id, 'settings-capture');
+    assert.equal(panels.find(p => !p.hidden).id, 'settings-dictation');
     search('DeepSeek', 'Escape');
     assert.equal(provider, undefined);
     search('deepseek ключ');

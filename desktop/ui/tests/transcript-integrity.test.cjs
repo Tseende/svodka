@@ -68,14 +68,21 @@ test('partial transcription flag reaches storage and warns on reopen', async () 
   assert.equal(ctx.analysisWarnings.style.display, 'none');
 });
 
-test('reset completes with an empty template picker', () => {
+test('reset clears the folder destination even with an empty template picker', () => {
+  let destination = '12';
+  const nodes = { resultText: { checked: false }, transcriptEdition: { value: 'corrected' } };
   const ctx = workspace({
+    document: { getElementById: id => nodes[id] },
+    meetingLibrary: {setDestination: id => { destination = id; }},
     audioInput: {}, textInput: { value: 'текст' }, fileInfo: {}, recordedBlob: {},
     syncCustomSelect: noop, hideResults: noop, hideError: noop, callRecordingId: null,
     resetCallParticipantCount: noop, updateServiceStatus: noop, callVoice: { reset: noop },
     setInputMode: noop, DEFAULT_INPUT_MODE: 'upload',
   });
   ctx.clearAll();
+  assert.equal(destination, '');
+  assert.equal(nodes.resultText.checked, true);
+  assert.equal(nodes.transcriptEdition.value, 'raw');
   assert.equal(ctx.analysisType.value, '');
   assert.equal(ctx.recordedBlob, null);
   assert.equal(ctx.currentAnalysisId, null);
@@ -83,24 +90,38 @@ test('reset completes with an empty template picker', () => {
 });
 
 test('local transcript-only requests and notice use the same explicit cleanup preference', async () => {
-  const nodes = { cleanupNotice: {}, resumeAudioJobBtn: {}, analysisActions: {} };
+  const nodes = {
+    resumeAudioJobBtn: {}, analysisActions: {}, quickSettings: {}, resultChoice: {}, resultReport: { checked: false },
+    transcriptEdition: { value: 'raw' }, templateGroup: {}, editionGroup: {}, analyzeLabel: {},
+    analyzeIcon: { setAttribute: noop }, processingRoute: {}, meetingRoute: {},
+  };
   const ctx = workspace({
     document: { getElementById: id => nodes[id] }, transcriptionModeSelect: { value: 'local' },
     CLOUD_TRANSCRIPTION_MODE: 'cloud', CALL_CLEANUP_STORAGE_KEY: 'cleanup',
     currentInputMode: 'upload', selectedUploadFile: new Blob(['audio']), isTextFile: () => false,
-    analyzeBtn: {}, clearBtn: {}, callParticipants: {}, transcribeOnlyBtn: {},
+    analyzeBtn: {}, clearBtn: {}, callParticipants: {}, syncCustomSelect: noop,
     callRecordingActive: false, callRecordingPendingRead: false, analysisInProgress: false,
     recordedBlob: null, pendingAudioJob: null, MIN_RECORDING_BYTES: 1,
     confirmTextDestination: async () => ({provider:'test',model:'test',revision:'test'}),
     feedProgressStep: noop, submitAudioJob: form => form.get('cleanup_transcript'),
   });
-  vm.runInNewContext(functions('modules/prefs', 'cleanupEnabled', 'updatePrimaryActionState'), ctx);
+  vm.runInNewContext(source('modules/prefs'), ctx);
   for (const setting of [null, 'false', 'true']) {
     ctx.localStorage = { getItem: key => key === 'cleanup' ? setting : null };
     ctx.updatePrimaryActionState();
-    assert.equal(nodes.cleanupNotice.hidden, setting !== 'true');
-    assert.equal(await ctx.analyzeAudio(true, { file: ctx.selectedUploadFile }), String(setting === 'true'));
+    assert.equal(nodes.editionGroup.hidden, setting !== 'true');
+    assert.doesNotMatch(nodes.processingRoute.textContent, /Правка|Итоги/);
+    assert.equal(ctx.currentResultChoice().cleanup, false);
+    nodes.transcriptEdition.value = 'corrected';
+    ctx.updatePrimaryActionState();
+    const { cleanup, transcribeOnly } = ctx.currentResultChoice();
+    assert.equal(nodes.processingRoute.textContent.includes('Правка'), setting === 'true');
+    assert.equal(await ctx.analyzeAudio(transcribeOnly, { file: ctx.selectedUploadFile, cleanup }), String(setting === 'true'));
   }
+  ctx.localStorage.getItem = () => 'false';
+  ctx.updatePrimaryActionState();
+  assert.equal(nodes.transcriptEdition.value, 'raw');
+  assert.equal(nodes.editionGroup.hidden, true);
 });
 
 test('an untimed hit restores full text after a timed search', async () => {

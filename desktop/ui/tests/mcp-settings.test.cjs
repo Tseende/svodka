@@ -42,7 +42,7 @@ test('only explicit permission controls write settings; client selection and cop
  assert.equal(get('mcpClientPanel').hidden,true);
  get('enableMcp').checked=true;get('enableMcp').listeners.change();await tick();
  assert.equal(get('mcpClientPanel').hidden,false);
- assert.equal(get('mcpAccessState').textContent,'Разрешено папок: 0');
+ assert.equal(get('mcpAccessState').textContent,'Нет открытых папок');
  const cb=get('sharedFolders').querySelectorAll('input')[0];cb.checked=true;get('sharedFolders').listeners.change({target:cb});await tick();
  assert.equal(get('mcpAccessState').textContent,'Разрешено папок: 1');
  get('mcpClient').value='claude';get('mcpClient').listeners.change();await get('copyMcpConfig').listeners.click();

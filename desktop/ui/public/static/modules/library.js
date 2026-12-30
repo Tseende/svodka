@@ -39,6 +39,19 @@ const meetingLibrary = (() => {
     const scope = document.getElementById('folderScope');
     if (!scope) return;
     const folderActions = document.getElementById('folderActions');
+    const historyPanel = document.createElement('div');
+    historyPanel.id = 'folderHistory';
+    const loose = document.getElementById('looseHistory');
+    let destinationId = '';
+    function setDestination(id) {
+        const target = folders.find(item => String(item.id) === id);
+        destinationId = target ? id : '';
+        const label = document.getElementById('meetingDestination');
+        label.textContent = target ? 'Папка · ' + target.name + (target.shared ? ' · MCP' : '') : '';
+        label.title = label.textContent;
+    }
+    let draggedMeeting = null;
+    let moveTimer;
     let folders = [];
     let folder = '';
     let refreshToken = 0;
@@ -47,22 +60,96 @@ const meetingLibrary = (() => {
         for (const f of folders) select.add(new Option(f.name + (f.shared ? ' · MCP' : ''), f.id));
         select.value = String(value || '');
     }
+    let folderRequest = 0;
+    async function loadFolder(append = false) {
+        const token = ++folderRequest;
+        historyPanel.hidden = Boolean(historyQuery);
+        if (!folder || historyQuery) return;
+        const offset = append ? historyPanel.querySelectorAll('.history-row').length : 0;
+        const params = new URLSearchParams({folder_id:folder,limit:String(HISTORY_LIMIT),offset:String(offset)});
+        if (oldestFirst) params.set('oldest','true');
+        const more = historyElement('button','nav-item history-more','Показать ещё');
+        more.type = 'button';
+        more.onclick = () => { more.disabled = true; void loadFolder(true); };
+        try {
+            const data = await libraryRequest('history?' + params);
+            if (token !== folderRequest) return;
+            if (data.status !== 'success') throw new Error();
+            if (!append) historyPanel.replaceChildren();
+            historyPanel.querySelector('.history-more')?.remove();
+            for (const item of data.history) historyPanel.append(buildHistoryRow(item));
+            if (!offset && !data.history.length) historyPanel.append(historyElement('p','history-empty','В папке пока нет встреч.'));
+            if (data.history.length >= HISTORY_LIMIT) historyPanel.append(more);
+            syncRecentSelection();
+        } catch {
+            if (token !== folderRequest) return;
+            more.textContent = 'Не удалось загрузить. Повторить';
+            more.onclick = () => void loadFolder();
+            historyPanel.replaceChildren(more);
+        }
+    }
+
     function selectFolder(value) {
+        const previous = folder;
         folder = String(value || '');
-        fill(scope, 'Все встречи', folder);
-        scope.title = scope.selectedOptions[0].text;
-        folderActions.hidden = !folder;
-        folderActions.value = '';
-        clearTranscriptHits();
-        void loadHistory();
+        const restoreFocus = scope.contains(document.activeElement);
+        historyPanel.replaceChildren();
+        scope.replaceChildren();
+        scope.hidden = !folders.length;
+        for (const item of folders) {
+            const id = String(item.id);
+            const row = historyElement('div', 'folder-row');
+            const button = historyElement('button', 'nav-item');
+            button.type = 'button';
+            button.dataset.folderId = id;
+            button.title = item.name;
+            button.append(appIcon(id && id === folder ? 'i-folder-open' : 'i-folder'), historyElement('span','folder-name',item.name));
+            if (item.shared) button.append(historyElement('small','folder-shared','MCP'));
+            button.onclick = () => selectFolder(folder === id ? '' : id);
+            row.append(button);
+            if (id === folder) button.setAttribute('aria-current','true');
+            scope.append(row);
+            button.setAttribute('aria-expanded',String(id === folder));
+            const menu = folderActions.cloneNode(true);
+            menu.removeAttribute('id');
+            menu.hidden = false;
+            menu.className = 'folder-menu';
+            menu.setAttribute('aria-label','Действия папки «' + item.name + '»');
+            menu.onchange = () => {
+                const action = menu.value;
+                menu.value = '';
+                void folderAction(item,action);
+            };
+            const create = historyElement('button','icon-button folder-create');
+            create.type = 'button';
+            create.title = 'Новая встреча в папке «' + item.name + '»';
+            create.setAttribute('aria-label',create.title);
+            create.append(appIcon('i-new-transcript'));
+            create.onclick = () => {
+                if (startNewTranscript()) {
+                    setDestination(id);
+                    selectFolder(id);
+                }
+            };
+            row.append(menu, create);
+            enableDrop(row,item);
+            if (id === folder) scope.append(historyPanel);
+        }
+        const selected = scope.querySelector('.folder-row [aria-current]');
+        if (restoreFocus) (selected || Array.from(scope.querySelectorAll('.folder-row .nav-item'))
+            .find(button => button.dataset.folderId === previous))?.focus({preventScroll:true});
+        if (!scope.hidden) selected?.scrollIntoView({block:'nearest'});
+        void loadFolder();
     }
     async function refresh(next) {
         const token = ++refreshToken;
         const data = await libraryRequest('library');
         if (token !== refreshToken) return;
         folders = data.folders.map(f => ({...f,shared: Boolean(data.mcp && f.shared)}));
+        setDestination(destinationId);
         next ??= folder;
         selectFolder(folders.some(f => f.id === Number(next)) ? next : '');
+        await loadHistory({skipFolder:true});
     }
     function edit(current) {
         const input = historyElement('input');
@@ -77,19 +164,61 @@ const meetingLibrary = (() => {
         });
     }
     document.getElementById('newFolder').onclick = () => edit();
-    scope.onchange = () => selectFolder(scope.value);
-    folderActions.onchange = async () => {
-        const action = folderActions.value;
-        const current = folders.find(f => f.id === Number(folder));
-        folderActions.value = '';
-        if (!current) return;
+    async function folderAction(current,action) {
         if (action === 'rename') return edit(current);
-        if (action === 'delete') {
-            if (!confirm('Удалить папку «' + current.name + '»? Встречи останутся в общей истории без папки.')) return;
-            try { await libraryRequest('folders/' + folder,'DELETE'); await refresh(''); }
+        if (action !== 'delete' || !confirm('Удалить папку «' + current.name + '»? Встречи останутся в общей истории без папки.')) return;
+        try {
+            await libraryRequest('folders/' + current.id,'DELETE');
+            await refresh(String(current.id) === folder ? '' : folder);
+        } catch (e) { showError(e.message); }
+    }
+
+    async function moveMeeting(item,destination) {
+        await libraryRequest('history/' + item.id + '/folder','PUT',{folder_id:destination?.id ?? null});
+        const status = document.getElementById('moveStatus');
+        status.textContent = destination ? 'Перемещено в «' + destination.name + '»' : 'Встреча убрана из папки';
+        clearTimeout(moveTimer);
+        moveTimer = setTimeout(() => { status.textContent = ''; },3000);
+        await loadHistory();
+    }
+
+    function enableDrop(row,destination) {
+        const accepts = () => draggedMeeting && !scope.disabled &&
+            Number(draggedMeeting.folder_id || 0) !== Number(destination?.id || 0) && (destination || !historyQuery);
+        row.ondragover = event => {
+            if (!accepts()) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = 'move';
+            row.classList.add('drop-target');
+        };
+        row.ondragleave = event => {
+            if (!row.contains(event.relatedTarget)) row.classList.remove('drop-target');
+        };
+        row.ondrop = async event => {
+            row.classList.remove('drop-target');
+            if (!accepts()) return;
+            event.preventDefault();
+            const item = draggedMeeting;
+            draggedMeeting = null;
+            if (destination?.shared && !confirm('Переместить встречу в «' + destination.name + '»? Подключённые через MCP приложения смогут читать её содержимое.')) return;
+            try { await moveMeeting(item,destination); }
             catch (e) { showError(e.message); }
-        }
-    };
+        };
+    }
+
+    function enableDrag(button,item) {
+        button.draggable = true;
+        button.ondragstart = event => {
+            if (scope.disabled) return event.preventDefault();
+            draggedMeeting = item;
+            event.dataTransfer.effectAllowed = 'move';
+            event.dataTransfer.setData('application/x-svodka-meeting',String(item.id));
+        };
+        button.ondragend = () => {
+            draggedMeeting = null;
+            scope.querySelectorAll('.drop-target').forEach(row => row.classList.remove('drop-target'));
+        };
+    }
     function addMove(actions,item) {
         if (!folders.length) return;
         const move = historyElement('button','icon-button icon-button-small');
@@ -103,8 +232,9 @@ const meetingLibrary = (() => {
             select.onchange = () => { select.title = select.selectedOptions[0]?.text || ''; };
             select.onchange();
             libraryDialog('Переместить встречу',[select],async () => {
-                await libraryRequest('history/' + item.id + '/folder','PUT',{folder_id:Number(select.value)||null});
-                await loadHistory();
+                const destination = folders.find(f => String(f.id) === select.value);
+                if (select.value && !destination) throw new Error('Папка больше недоступна.');
+                await moveMeeting(item,destination);
             },'Переместить');
         };
         actions.append(move);
@@ -112,7 +242,8 @@ const meetingLibrary = (() => {
     window.addEventListener('storage', e => {
         if (e.key === 'svodka.library') void refresh().catch(e => showError(e.message));
     });
-    return {get folder(){return folder;}, callFolder:'', showAll:()=>selectFolder(''), refresh, addMove, fill};
+    enableDrop(loose,null);
+    return {get folder(){return destinationId;}, setDestination, loadFolder, callFolder:'', refresh, addMove, enableDrag, fill};
 })();
 
 function mcpClientConfig(client, command, args) {
@@ -171,13 +302,13 @@ function mcpClientConfig(client, command, args) {
     function renderAccess() {
         const count = selected().length;
         const on = mcp.checked;
-        accessState.textContent = on ? 'Разрешено папок: ' + count : 'Выключено';
-        accessState.classList.toggle('is-on', on);
+        accessState.textContent = on ? (count ? 'Разрешено папок: ' + count : 'Нет открытых папок') : 'Выключено';
+        accessState.classList.toggle('is-on', on && count > 0);
         get('mcpFolderPanel').hidden = !on;
         get('mcpClientPanel').hidden = !on;
         const remembered = get('mcpRemembered');
-        remembered.hidden = on || !count;
-        remembered.textContent = 'Запомнено папок: ' + count + '. При включении чтение снова станет доступно.';
+        remembered.hidden = on ? count > 0 : !count;
+        remembered.textContent = on ? 'Папки не выбраны. Ассистент не видит встреч.' : 'Запомнено папок: ' + count + '. При включении чтение снова станет доступно.';
     }
     function render(data) {
         snapshot = data;

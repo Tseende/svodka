@@ -109,10 +109,11 @@ test('desktop file actions work without inline handlers in the application marku
                 }),
                 querySelectorAll: () => [],
             },
+            currentResultChoice: () => ({transcribeOnly: !actions.length, cleanup: false}),
             startAnalysis: (transcribeOnly = false) => actions.push(transcribeOnly),
         },
     );
-    handlers.get('transcribeOnlyBtn')();
+    handlers.get('analyzeBtn')();
     handlers.get('analyzeBtn')();
     assert.deepEqual(actions, [true, false]);
 });

@@ -63,7 +63,6 @@ function setInputMode(mode) {
     currentInputMode = mode;
     const headings = { record: 'Запись встречи', upload: 'Импорт файлов', text: 'Текст встречи' };
     document.getElementById('sourceHeading').textContent = headings[mode];
-    callParticipants.hidden = mode !== 'record';
     if (mode !== 'record' && index !== previousIndex) callVoice.pausePlayback();
     inputTabs.forEach((tab, tabIndex) => {
         const selected = tabIndex === index;

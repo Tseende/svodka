@@ -47,14 +47,19 @@ test('keyboard navigation updates the heading and selected panel together, witho
 });
 
 test('processing actions follow the active source and keep pending recording recovery available', () => {
-    const nodes = { analysisActions: {}, cleanupNotice: {}, resumeAudioJobBtn: {}, correctedTranscriptBtn: {} };
+    const nodes = {
+        analysisActions: {}, resumeAudioJobBtn: {}, quickSettings: {}, resultChoice: {}, resultReport: { checked: false },
+        templateGroup: {}, editionGroup: {}, transcriptEdition: { value: 'raw' },
+        analyzeLabel: {}, analyzeIcon: { setAttribute: noop }, processingRoute: {}, meetingRoute: {},
+    };
     const ctx = {
         document: { getElementById: id => nodes[id] }, currentInputMode: 'upload',
         selectedUploadFile: null, textInput: { value: '' }, recordedBlob: null, callRecordingId: null,
         callRecordingPendingRead: false, callRecordingActive: false, analysisInProgress: false,
         pendingAudioJob: null, transcriptInProgress: () => false, isTextFile: file => file?.name.endsWith('.txt'),
         localStorage: { getItem: () => 'true' }, CALL_CLEANUP_STORAGE_KEY: 'cleanup',
-        analyzeBtn: {}, analysisType: { value: 'test' }, clearBtn: {}, callParticipants: {}, transcribeOnlyBtn: {},
+        analyzeBtn: {}, analysisType: { value: 'test' }, clearBtn: {}, callParticipants: {},
+        transcriptionModeSelect: { value: 'local' }, CLOUD_TRANSCRIPTION_MODE: 'cloud',
     };
     vm.runInNewContext(source('prefs'), ctx);
     const check = hidden => {
@@ -64,15 +69,50 @@ test('processing actions follow the active source and keep pending recording rec
     check(true);
     ctx.selectedUploadFile = { name: 'demo.wav' };
     check(false);
-    assert.equal(nodes.correctedTranscriptBtn.hidden, false);
+    assert.equal(nodes.resultChoice.hidden, false);
+    assert.equal(nodes.editionGroup.hidden, false);
+    assert.equal(nodes.templateGroup.hidden, true);
+    assert.equal(nodes.analyzeLabel.textContent, 'Расшифровать');
+    ctx.analysisType.value = '';
+    check(false);
+    assert.equal(ctx.analyzeBtn.disabled, false);
+    nodes.resultReport.checked = true;
+    check(false);
+    assert.equal(ctx.analyzeBtn.disabled, true);
+    assert.equal(nodes.templateGroup.hidden, false);
+    assert.equal(nodes.editionGroup.hidden, true);
+    assert.match(nodes.processingRoute.textContent, /шаблон/i);
+    ctx.analysisType.value = 'Custom-1';
+    check(false);
+    assert.equal(ctx.analyzeBtn.disabled, false);
+    assert.equal(nodes.analyzeLabel.textContent, 'Получить текст и итоги');
+    nodes.resultReport.checked = false;
+    ctx.selectedUploadFile.name = 'demo.txt';
+    check(false);
+    assert.equal(nodes.resultChoice.hidden, true);
+    assert.equal(nodes.templateGroup.hidden, false);
+    assert.equal(nodes.analyzeLabel.textContent, 'Подвести итоги');
+    assert.doesNotMatch(nodes.processingRoute.textContent, /Аудио|Правка/);
+    ctx.analysisInProgress = true;
+    check(false);
+    assert.equal(nodes.quickSettings.disabled, true);
+    assert.equal(ctx.analyzeBtn.disabled, true);
+    ctx.analysisInProgress = false;
     ctx.currentInputMode = 'text';
     check(true);
+    assert.equal(nodes.quickSettings.disabled, false);
     ctx.textInput.value = 'Пример';
     check(false);
-    assert.equal(ctx.transcribeOnlyBtn.hidden, true);
-    assert.equal(nodes.correctedTranscriptBtn.hidden, true);
+    assert.equal(nodes.resultChoice.hidden, true);
+    assert.equal(nodes.editionGroup.hidden, true);
+    assert.equal(nodes.templateGroup.hidden, false);
     ctx.currentInputMode = 'record';
     check(true);
+    assert.equal(ctx.callParticipants.hidden, false);
+    ctx.callRecordingActive = true;
+    check(true);
+    assert.equal(ctx.callParticipants.hidden, true);
+    ctx.callRecordingActive = false;
     ctx.callRecordingPendingRead = true;
     check(false);
     assert.equal(ctx.analyzeBtn.disabled, true);
@@ -82,4 +122,79 @@ test('TinyASR uses the current button text as its accessible name', () => {
     const markup = read('settings.html');
     assert.doesNotMatch(markup, /<label for="tinyAsrDownload"/);
     assert.match(markup, /id="tinyAsrDownload" aria-describedby="tinyAsrStatus">Скачать TinyASR/);
+});
+
+test('the route preview names only the recipients that will be used for this result', async () => {
+    const nodes = { processingRoute: {}, meetingRoute: {}, resultReport: { checked: false }, transcriptEdition: { value: 'raw' } };
+    const settings = {
+        local_asr: 'tinyasr',
+        analysis_route: { provider: 'openrouter', upstream: 'example', model: 'text-model' },
+        cloud_audio_route: { provider: 'openrouter', model: 'whisper' },
+    };
+    const ctx = {
+        document: { getElementById: id => nodes[id] }, requestSettings: async () => settings,
+        transcriptionModeSelect: { value: 'local' }, CLOUD_TRANSCRIPTION_MODE: 'cloud',
+        currentInputMode: 'record', analysisType: { value: 'Arbitrary' }, analyzeBtn: null,
+        localStorage: { getItem: () => 'true' }, CALL_CLEANUP_STORAGE_KEY: 'cleanup',
+    };
+    vm.runInNewContext(source('prefs'), ctx);
+    const preview = () => {
+        ctx.renderProcessingRoute(ctx.currentResultChoice());
+        return nodes.processingRoute.textContent;
+    };
+    await ctx.refreshProcessingRoute();
+    assert.match(preview(), /локально · TinyASR/);
+    assert.doesNotMatch(preview(), /облако|text-model|openrouter/);
+    assert.equal(nodes.processingRoute.hidden, true);
+    assert.match(nodes.meetingRoute.textContent, /TinyASR/);
+    nodes.transcriptEdition.value = 'corrected';
+    assert.match(preview(), /Правка — облако · openrouter → example → text-model/);
+    assert.doesNotMatch(preview(), /Итоги|whisper/);
+    assert.equal(nodes.processingRoute.hidden, false);
+    assert.match(nodes.meetingRoute.textContent, /text-model/);
+    nodes.resultReport.checked = true;
+    ctx.transcriptionModeSelect.value = 'cloud';
+    assert.match(preview(), /Аудио — облако · openrouter → whisper.*Правка и итоги — облако/);
+    settings.analysis_route = { provider: 'ollama', model: 'qwen' };
+    ctx.currentInputMode = 'text';
+    assert.equal(preview(), 'Итоги — локально · qwen');
+    assert.equal(nodes.processingRoute.hidden, true);
+    settings.analysis_route = null;
+    assert.match(preview(), /выберите модель/);
+    assert.equal(nodes.processingRoute.hidden, false);
+});
+
+test('meeting options are local to the source panel and close on Escape or outside interaction', () => {
+    const markup = read('legacy.html');
+    assert.match(markup, /id="meetingSettingsBtn" aria-expanded="false" aria-controls="quickSettings"/);
+    assert.match(markup, /id="quickSettings" aria-labelledby="meetingSettingsBtn" hidden/);
+    const handlers = {};
+    let focused = false;
+    const listen = (event, handler) => { handlers[event] = handler; };
+    const trigger = {
+        setAttribute(name, value) { this[name] = value; }, addEventListener: listen,
+        focus() { focused = true; },
+    };
+    const panel = { hidden: true };
+    const nodes = {
+        quickSettings: panel, meetingSettingsBtn: trigger,
+        meetingOptions: { addEventListener: listen, contains: target => target === panel || target === trigger },
+    };
+    vm.runInNewContext(source('prefs') + '\ninitMeetingSettings();', {
+        document: { getElementById: id => nodes[id], addEventListener: listen }, closeAllCustomSelects: noop,
+    });
+    handlers.click();
+    assert.equal(trigger['aria-expanded'], 'true');
+    handlers.pointerdown({ target: panel });
+    handlers.keydown({ key: 'Escape', defaultPrevented: true });
+    assert.equal(panel.hidden, false);
+    handlers.keydown({ key: 'Escape', preventDefault: noop, stopPropagation: noop });
+    assert.ok(panel.hidden && focused);
+    for (const type of ['focusin', 'pointerdown']) {
+        handlers.click();
+        assert.equal(panel.hidden, false);
+        handlers[type]({ target: {} });
+        assert.equal(trigger['aria-expanded'], 'false');
+        assert.equal(panel.hidden, true);
+    }
 });
